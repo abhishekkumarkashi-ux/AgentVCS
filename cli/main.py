@@ -8,27 +8,35 @@ from typing import Annotated
 import pathspec
 import typer
 
-from cli.client import LedgerClient, LedgerClientError
+from cli.client import LedgerClient, LedgerClientError, LedgerUnavailableError
+from cli.git_config import GitConfigError, load_git_settings
+from cli.hooks import install_precommit, uninstall_precommit
 from server.config import database_path
 from server.models.schemas import AgentCreate, ClaimCheck, ClaimCreate, ProjectCreate
 from server.services.core import AgentVCSError, CoreService
 from server.services.paths import normalize_path
+from server.integrations.git import GitError, GitRepository
 from server.storage.sqlite_repo import SQLiteRepository
+from cli.verification import verify_repository
 
 app = typer.Typer(help="Coordinate AI coding agents through the AgentVCS ledger.")
 agent_app = typer.Typer(help="Register and manage agent sessions.")
 project_app = typer.Typer(help="Register projects in the shared ledger.")
+git_app = typer.Typer(help="Inspect and reconcile Git changes with the AgentVCS ledger.")
+hooks_app = typer.Typer(help="Install and remove AgentVCS Git hooks.")
 app.add_typer(agent_app, name="agent")
 app.add_typer(project_app, name="project")
+app.add_typer(git_app, name="git")
+app.add_typer(hooks_app, name="hooks")
 
 
 def _client() -> LedgerClient:
     return LedgerClient()
 
 
-def _fail(error: Exception) -> None:
+def _fail(error: Exception, *, code: int = 1) -> None:
     typer.echo(f"avcs: {error}", err=True)
-    raise typer.Exit(code=1)
+    raise typer.Exit(code=code)
 
 
 def _expand_paths(paths: list[str]) -> list[str]:
@@ -240,3 +248,204 @@ def events(
     except LedgerClientError as error:
         _fail(error)
     typer.echo(json.dumps(result, indent=2))
+
+
+@app.command("verify")
+def verify(
+    mode: Annotated[
+        str,
+        typer.Option(help="Changes to check: staged, worktree, or all"),
+    ] = "all",
+    repository_path: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Repository directory; defaults to the current directory"),
+    ] = None,
+    config_path: Annotated[
+        Path | None,
+        typer.Option("--config", help="AgentVCS YAML configuration path"),
+    ] = None,
+    base: Annotated[str | None, typer.Option(help="Base Git revision for range verification")] = None,
+    head: Annotated[str | None, typer.Option(help="Head Git revision for range verification")] = None,
+    branch: Annotated[
+        str | None,
+        typer.Option(help="Claim branch; defaults to the checked-out branch"),
+    ] = None,
+) -> None:
+    """Verify repository changes against authenticated claims and protected paths."""
+    try:
+        repository = GitRepository.discover(repository_path)
+        if branch is not None:
+            repository.validate_branch(branch)
+        settings = load_git_settings(repository.root, config_path)
+        with LedgerClient(base_url=settings.server_url) as client:
+            report = verify_repository(
+                repository,
+                settings,
+                client,
+                mode=mode,
+                base=base,
+                head=head,
+                claim_branch=branch,
+            )
+    except LedgerUnavailableError as error:
+        _fail(error, code=3)
+    except (GitConfigError, GitError, LedgerClientError, ValueError) as error:
+        _fail(error, code=2)
+    typer.echo(json.dumps(report, indent=2, ensure_ascii=True))
+    if not report["ok"]:
+        raise typer.Exit(code=1)
+
+
+@git_app.command("status")
+def git_status(
+    repository_path: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Repository directory; defaults to the current directory"),
+    ] = None,
+) -> None:
+    """Show the current branch and staged, unstaged, and untracked changes."""
+    try:
+        repository = GitRepository.discover(repository_path)
+        report = {
+            "repository": str(repository.root),
+            "branch": repository.branch,
+            "head": repository.head,
+            "changed_files": [
+                {"status": change.status, "path": change.path, "previous_path": change.previous_path}
+                for change in repository.changed_files("all")
+            ],
+        }
+    except GitError as error:
+        _fail(error, code=2)
+    typer.echo(json.dumps(report, indent=2, ensure_ascii=True))
+
+
+@git_app.command("diff")
+def git_diff(
+    mode: Annotated[
+        str,
+        typer.Option(help="Changes to show: staged, worktree, or all"),
+    ] = "all",
+    base: Annotated[str | None, typer.Option(help="Base Git revision")] = None,
+    head: Annotated[str | None, typer.Option(help="Head Git revision")] = None,
+    repository_path: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Repository directory; defaults to the current directory"),
+    ] = None,
+) -> None:
+    """List changed paths using Git's NUL-delimited name-status output."""
+    try:
+        repository = GitRepository.discover(repository_path)
+        changes = repository.changed_files(mode, base=base, head=head)
+        report = {
+            "repository": str(repository.root),
+            "mode": "revision-range" if base is not None else mode,
+            "changed_files": [
+                {"status": change.status, "path": change.path, "previous_path": change.previous_path}
+                for change in changes
+            ],
+        }
+    except GitError as error:
+        _fail(error, code=2)
+    typer.echo(json.dumps(report, indent=2, ensure_ascii=True))
+
+
+@git_app.command("reconcile")
+def git_reconcile(
+    base_branch: Annotated[
+        str | None,
+        typer.Option("--base", help="Base branch or revision; defaults to configured base_branch"),
+    ] = None,
+    branch: Annotated[
+        str | None,
+        typer.Option(help="Claim branch; defaults to the checked-out branch"),
+    ] = None,
+    repository_path: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Repository directory; defaults to the current directory"),
+    ] = None,
+    config_path: Annotated[
+        Path | None,
+        typer.Option("--config", help="AgentVCS YAML configuration path"),
+    ] = None,
+) -> None:
+    """Compare the current branch with its base and report claim/merge conflicts."""
+    try:
+        repository = GitRepository.discover(repository_path)
+        settings = load_git_settings(repository.root, config_path)
+        claim_branch = branch or repository.branch
+        if claim_branch is not None:
+            repository.validate_branch(claim_branch)
+        base = base_branch or settings.base_branch
+        analysis = repository.reconcile(base)
+        with LedgerClient(base_url=settings.server_url) as client:
+            verification = verify_repository(
+                repository,
+                settings,
+                client,
+                base=analysis.merge_base,
+                head=analysis.head,
+                claim_branch=claim_branch,
+            )
+        report = {
+            "ok": verification["ok"] and analysis.conflict_state != "conflicts",
+            "repository": str(repository.root),
+            "branch": claim_branch,
+            "base_branch": base,
+            "merge_base": analysis.merge_base,
+            "merge_conflict_state": analysis.conflict_state,
+            "merge_conflicts": list(analysis.conflicts),
+            "verification": verification,
+        }
+    except LedgerUnavailableError as error:
+        _fail(error, code=3)
+    except (GitConfigError, GitError, LedgerClientError, ValueError) as error:
+        _fail(error, code=2)
+    typer.echo(json.dumps(report, indent=2, ensure_ascii=True))
+    if not report["ok"]:
+        raise typer.Exit(code=1)
+
+
+@hooks_app.command("install")
+def install_hooks(
+    repository_path: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Repository directory; defaults to the current directory"),
+    ] = None,
+) -> None:
+    """Install the AgentVCS pre-commit hook without discarding an existing hook."""
+    try:
+        repository = GitRepository.discover(repository_path)
+        changed = install_precommit(repository)
+    except (GitError, OSError, ValueError) as error:
+        _fail(error, code=2)
+    if changed:
+        typer.echo(f"Installed AgentVCS pre-commit hook in {repository.hooks_directory()}")
+        if (repository.hooks_directory() / "pre-commit.agentvcs-user").exists():
+            typer.echo("Preserved the previous hook as pre-commit.agentvcs-user")
+    else:
+        typer.echo("AgentVCS pre-commit hook is already installed")
+
+
+@hooks_app.command("uninstall")
+def uninstall_hooks(
+    repository_path: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Repository directory; defaults to the current directory"),
+    ] = None,
+) -> None:
+    """Remove only the unchanged AgentVCS pre-commit hook and restore any prior hook."""
+    try:
+        repository = GitRepository.discover(repository_path)
+        changed = uninstall_precommit(repository)
+    except (GitError, OSError, ValueError) as error:
+        _fail(error, code=2)
+    typer.echo(
+        "Removed AgentVCS pre-commit hook"
+        if changed
+        else "AgentVCS pre-commit hook is not installed"
+    )
+
+
+if __name__ == "__main__":
+    app()

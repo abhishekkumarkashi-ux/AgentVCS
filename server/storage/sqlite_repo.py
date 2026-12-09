@@ -27,12 +27,28 @@ class SQLiteRepository:
         return connection
 
     def initialize(self) -> None:
-        migration = Path(__file__).parent / "migrations" / "001_initial.sql"
+        migration_directory = Path(__file__).parent / "migrations"
         connection = self._connect()
         try:
             if self.database_path != ":memory:":
                 connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript(migration.read_text(encoding="utf-8"))
+            for migration in sorted(migration_directory.glob("[0-9][0-9][0-9]_*.sql")):
+                version = migration.stem
+                schema_exists = connection.execute(
+                    """SELECT 1 FROM sqlite_master
+                       WHERE type = 'table' AND name = 'schema_migrations'"""
+                ).fetchone()
+                if schema_exists is not None and connection.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = ?",
+                    (version,),
+                ).fetchone():
+                    continue
+                script = migration.read_text(encoding="utf-8")
+                try:
+                    connection.executescript(f"BEGIN IMMEDIATE;\n{script}\nCOMMIT;")
+                except Exception:
+                    connection.rollback()
+                    raise
         finally:
             connection.close()
 

@@ -7,8 +7,8 @@
   stack. This implementation was executed under Python 3.13.7 because 3.12 is absent.
 - Evidence: No Python 3.12 interpreter is currently installed; Python 3.13.7 is
   available.
-- Required follow-up: Run installation and the test suite under Python 3.12 before
-  claiming strict target-runtime validation.
+- Follow-up: A Python 3.12 GitHub Actions job now installs the package and runs tests.
+  Target-runtime validation remains pending until that job executes successfully.
 
 ## 2026-12-09: Initial project state
 
@@ -47,3 +47,67 @@
 - Rationale: A public token-issuance endpoint would need its own bootstrap security
   protocol. The one-time local bootstrap keeps the Phase 1 API authenticated by
   default; administrative token management remains future work.
+
+## 2026-12-09: Phase 2 MCP transport and identity
+
+- Status: accepted
+- Decision: Use the official Python MCP SDK v1 API over stdio, with `mcp>=1,<2`.
+  Name the application package `agentvcs_mcp` so it cannot shadow the SDK's `mcp`
+  package.
+- Rationale: The current adapter uses `FastMCP`, which is not available in the
+  observed SDK 2.3.0 API. MCP tools delegate to the authenticated REST API to retain
+  one database and one claim engine.
+- Security: Bind project and agent session at server startup using a human bearer
+  token. Tool inputs cannot supply agent or project IDs; credentials are read from
+  process environment, not committed configuration.
+
+## 2026-12-09: Phase 2 coordination records
+
+- Status: accepted
+- Decision: Persist interface contracts and decisions in migration 002, and use the
+  existing project notice table to deliver proposed contract changes to other agents
+  with active claims.
+- Rationale: This adds the required coordination workflow without creating a second
+  messaging or claim system. Contract impact remains advisory; semantic dependency
+  analysis is deferred to Phase 4.
+
+## 2026-12-09: Project membership authorization
+
+- Status: accepted
+- Decision: Projects use an explicit human membership allowlist. Project creators
+  are members automatically; a global administrator provisions human tokens and
+  grants or revokes project access.
+- Rationale: A valid human token or an opaque project ID is not sufficient evidence
+  of project authorization. All project-scoped reads, agent registration, and
+  agent-owned operations require membership.
+- Migration: Existing agent owners and global administrators are backfilled as
+  members to preserve established access. Administrators can review and revoke
+  membership after upgrading.
+- Revocation: Active and pending claims belonging to the removed human become stale
+  in the same transaction, so they stop blocking paths immediately.
+
+## Phase 3 Git enforcement and repository integration
+
+- Status: accepted
+- Decision: Git inspection uses argv-based Git subprocesses and NUL-delimited
+  machine-readable path output. Verification registers the current authenticated
+  human's agent session from project/tool/label configuration; callers cannot
+  supply an arbitrary agent ID.
+- Enforcement: Unclaimed changes warn by default and can be made violations with
+  `require_claim`; another agent's active exclusive overlap and protected paths
+  without an approved own claim are violations. Local hooks allow only a ledger
+  transport outage with an explicit warning; CI remains fail-closed.
+- Hooks: Preserve an existing regular pre-commit hook by backing it up and chaining
+  it before AgentVCS verification. Refuse external `core.hooksPath` directories,
+  symlinks, and modified managed hooks rather than overwriting them.
+- Webhooks: Validate GitHub's raw-body `X-Hub-Signature-256` HMAC, supported event
+  payloads, repository/project association, and delivery UUID. Persist delivery IDs
+  and payload digests transactionally for idempotency/replay deduplication.
+- Timestamp: GitHub's signature authenticates the body, not a delivery timestamp.
+  `X-AgentVCS-Timestamp` is an optional freshness check only and is not considered
+  authenticated. Durable delivery deduplication is the replay defense.
+- CI limitation: The configured token/tool/label identify a single verifier
+  identity. AgentVCS does not map GitHub PR actors to human tokens; fork PRs also do
+  not receive repository secrets in standard `pull_request` workflows.
+- Merge analysis: Use `git merge-tree --write-tree` where available (Git 2.38+);
+  report it as unavailable instead of modifying the worktree when unsupported.

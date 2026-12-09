@@ -49,6 +49,22 @@ class HumanRead(BaseModel):
     is_admin: bool
 
 
+class HumanCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class HumanProvisionedRead(HumanRead):
+    token: str
+
+
+class ProjectMemberRead(BaseModel):
+    project_id: str
+    human_id: str
+    human_name: str
+    granted_by: str | None
+    granted_at: datetime
+
+
 class AgentCreate(BaseModel):
     project_id: str = Field(min_length=1)
     tool: str = Field(min_length=1, max_length=80)
@@ -132,6 +148,8 @@ class ClaimWarning(BaseModel):
 class ClaimResult(BaseModel):
     status: ClaimResultStatus
     claim_id: str | None = None
+    paths: list[str] = Field(default_factory=list)
+    lease_expires_at: datetime | None = None
     conflicts: list[ClaimConflict] = Field(default_factory=list)
     warnings: list[ClaimWarning] = Field(default_factory=list)
     suggestion: str | None = None
@@ -202,3 +220,84 @@ class EventRead(BaseModel):
     ts: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ContractKind(StrEnum):
+    SIGNATURE = "signature"
+    ROUTE = "route"
+    SCHEMA = "schema"
+    CONFIG = "config"
+    OTHER = "other"
+
+
+class ContractCreate(BaseModel):
+    project_id: str = Field(min_length=1)
+    agent_id: str = Field(min_length=1)
+    claim_id: str | None = None
+    target: str = Field(min_length=1, max_length=1000)
+    kind: ContractKind
+    before: str = Field(default="", max_length=4000)
+    after: str = Field(min_length=1, max_length=4000)
+    expected_impact: str = Field(min_length=1, max_length=4000)
+
+
+class ContractRead(BaseModel):
+    id: str
+    project_id: str
+    claim_id: str | None
+    agent_id: str
+    target: str
+    kind: ContractKind
+    before: str
+    after: str
+    expected_impact: str
+    status: str
+    likely_impact: dict[str, Any]
+    created_at: datetime
+
+
+class DecisionCreate(BaseModel):
+    project_id: str = Field(min_length=1)
+    agent_id: str = Field(min_length=1)
+    title: str = Field(min_length=1, max_length=300)
+    description: str = Field(min_length=1, max_length=4000)
+    reasoning: str = Field(min_length=1, max_length=4000)
+    related_files: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("related_files")
+    @classmethod
+    def validate_related_files(cls, paths: list[str]) -> list[str]:
+        normalized = [normalize_path(path) for path in paths]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("related_files must not contain duplicates after normalization")
+        return normalized
+
+
+class DecisionRead(BaseModel):
+    id: str
+    project_id: str
+    agent_id: str
+    title: str
+    description: str
+    reasoning: str
+    related_files: list[str]
+    created_at: datetime
+
+
+class NoticeRead(BaseModel):
+    id: str
+    project_id: str
+    to_agent: str
+    kind: str
+    payload: dict[str, Any]
+    created_at: datetime
+    read_at: datetime | None
+
+
+class LedgerRead(BaseModel):
+    project_id: str
+    claims: list[ClaimRead]
+    agents: list[dict[str, Any]]
+    contracts: list[ContractRead]
+    decisions: list[DecisionRead]
+    recent_events: list[EventRead]

@@ -1,0 +1,451 @@
+"""End-to-end MCP stdio tests against one shared FastAPI/SQLite ledger."""
+
+import asyncio
+from contextlib import AsyncExitStack
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import httpx
+import pytest
+import uvicorn
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+from server.main import create_app
+from server.models.schemas import ProjectCreate
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _start_api(database: Path) -> tuple[uvicorn.Server, threading.Thread, str]:
+    application = create_app(str(database))
+    server = uvicorn.Server(
+        uvicorn.Config(
+            application,
+            host="127.0.0.1",
+            port=_free_port(),
+            log_level="critical",
+            access_log=False,
+        )
+    )
+    server.install_signal_handlers = lambda: None
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.config.port}"
+    for _ in range(100):
+        if server.started:
+            return server, thread, base_url
+        if not thread.is_alive():
+            raise RuntimeError("FastAPI test server exited before starting")
+        time.sleep(0.05)
+    server.should_exit = True
+    thread.join(timeout=5)
+    raise RuntimeError("FastAPI test server did not start")
+
+
+def _server_env(
+    *,
+    base_url: str,
+    project_id: str,
+    token: str,
+    tool: str,
+    label: str,
+) -> dict[str, str]:
+    inherited_keys = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE")
+    env = {key: os.environ[key] for key in inherited_keys if key in os.environ}
+    env.update(
+        {
+            "AGENTVCS_SERVER_URL": base_url,
+            "AGENTVCS_PROJECT_ID": project_id,
+            "AGENTVCS_TOKEN": token,
+            "AGENTVCS_TOOL": tool,
+            "AGENTVCS_AGENT_LABEL": label,
+        }
+    )
+    return env
+
+
+async def _connect_mcp(stack: AsyncExitStack, env: dict[str, str]) -> ClientSession:
+    parameters = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "agentvcs_mcp.server"],
+        env=env,
+        cwd=PROJECT_ROOT,
+    )
+    read_stream, write_stream = await stack.enter_async_context(stdio_client(parameters))
+    session = ClientSession(read_stream, write_stream)
+    await stack.enter_async_context(session)
+    await session.initialize()
+    return session
+
+
+async def _call(session: ClientSession, name: str, arguments: dict | None = None) -> dict | str:
+    response = await session.call_tool(name, arguments or {})
+    assert not response.isError, f"{name} returned MCP error: {response.content!r}"
+    structured = getattr(response, "structuredContent", None)
+    if structured is not None:
+        return structured
+    for item in response.content:
+        if getattr(item, "type", None) == "text":
+            try:
+                return json.loads(item.text)
+            except json.JSONDecodeError:
+                return item.text
+    raise AssertionError(f"{name} returned no readable tool result")
+
+
+def _run_cli_error(
+    *,
+    base_url: str,
+    project_id: str,
+    token: str | None,
+    label: str,
+) -> subprocess.CompletedProcess[str]:
+    env = _server_env(
+        base_url=base_url,
+        project_id=project_id,
+        token=token or "",
+        tool="custom",
+        label=label,
+    )
+    if token is None:
+        env.pop("AGENTVCS_TOKEN", None)
+    return subprocess.run(
+        [sys.executable, "-m", "agentvcs_mcp.server"],
+        cwd=PROJECT_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+
+
+def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_path):
+    database = tmp_path / "mcp-ledger.db"
+    application = create_app(str(database))
+    service = application.state.service
+    _admin, admin_token = service.create_human("Admin", is_admin=True)
+    _human_a, token_a = service.create_human("Agent A")
+    _human_b, token_b = service.create_human("Agent B")
+    project = service.create_project(ProjectCreate(name="mcp-demo"), _admin["id"])
+    service.add_project_member(project.id, _human_a["id"], _admin["id"])
+    service.add_project_member(project.id, _human_b["id"], _admin["id"])
+    server, thread, base_url = _start_api(database)
+    try:
+        with httpx.Client(base_url=base_url, timeout=5) as api:
+            unauthorized = _run_cli_error(
+                base_url=base_url,
+                project_id=project.id,
+                token=None,
+                label="missing-token",
+            )
+            assert unauthorized.returncode == 2
+            assert "AGENTVCS_TOKEN" in unauthorized.stderr
+
+            invalid_token = _run_cli_error(
+                base_url=base_url,
+                project_id=project.id,
+                token="not-a-valid-token",
+                label="invalid-token",
+            )
+            assert invalid_token.returncode == 2
+            assert "Invalid bearer token" in invalid_token.stderr
+            assert "not-a-valid-token" not in invalid_token.stderr
+
+            invalid_project = _run_cli_error(
+                base_url=base_url,
+                project_id="p_not-a-member",
+                token=token_a,
+                label="invalid-project",
+            )
+            assert invalid_project.returncode == 2
+            assert "does not exist" in invalid_project.stderr
+
+            async def scenario() -> None:
+                async with AsyncExitStack() as stack:
+                    agent_a = await _connect_mcp(
+                        stack,
+                        _server_env(
+                            base_url=base_url,
+                            project_id=project.id,
+                            token=token_a,
+                            tool="codex",
+                            label="agent-a",
+                        ),
+                    )
+                    agent_b = await _connect_mcp(
+                        stack,
+                        _server_env(
+                            base_url=base_url,
+                            project_id=project.id,
+                            token=token_b,
+                            tool="claude_code",
+                            label="agent-b",
+                        ),
+                    )
+
+                    tools = await agent_a.list_tools()
+                    tool_names = {tool.name for tool in tools.tools}
+                    assert tool_names == {
+                        "get_ledger",
+                        "claim",
+                        "check",
+                        "declare_interface_change",
+                        "inbox",
+                        "release",
+                        "log_decision",
+                        "get_brief",
+                        "heartbeat",
+                    }
+                    claim_tool = next(tool for tool in tools.tools if tool.name == "claim")
+                    assert "agent_id" not in claim_tool.inputSchema["properties"]
+                    assert "project_id" not in claim_tool.inputSchema["properties"]
+
+                    ledger_a = await _call(agent_a, "get_ledger")
+                    ledger_b = await _call(agent_b, "get_ledger")
+                    assert ledger_a["ok"] and ledger_b["ok"]
+                    assert ledger_a["result"]["project_id"] == project.id
+                    agent_b_id = next(
+                        agent["id"]
+                        for agent in ledger_b["result"]["agents"]
+                        if agent["label"] == "agent-b"
+                    )
+
+                    claimed_a = await _call(
+                        agent_a,
+                        "claim",
+                        {
+                            "paths": ["src/auth.py"],
+                            "intent": "Implement authentication",
+                            "lease_seconds": 30,
+                        },
+                    )
+                    assert claimed_a["ok"]
+                    claim_a = claimed_a["result"]
+                    assert claim_a["status"] == "granted"
+                    assert claim_a["paths"] == ["src/auth.py"]
+                    assert claim_a["lease_expires_at"]
+
+                    rest_claims = api.get(
+                        "/claims",
+                        params={"project_id": project.id},
+                        headers={"Authorization": f"Bearer {token_a}"},
+                    ).json()["claims"]
+                    assert any(claim["id"] == claim_a["claim_id"] for claim in rest_claims)
+
+                    check_b = await _call(agent_b, "check", {"paths": ["src/auth.py"]})
+                    assert check_b["ok"]
+                    assert check_b["result"]["allowed"] is False
+                    assert check_b["result"]["conflicts"][0]["held_by"]["agent"] != ""
+
+                    claimed_b_elsewhere = await _call(
+                        agent_b,
+                        "claim",
+                        {
+                            "paths": ["src/client.py"],
+                            "intent": "Update authentication caller",
+                        },
+                    )
+                    assert claimed_b_elsewhere["ok"]
+                    assert claimed_b_elsewhere["result"]["status"] == "granted"
+                    claim_b = claimed_b_elsewhere["result"]["claim_id"]
+
+                    contract = await _call(
+                        agent_a,
+                        "declare_interface_change",
+                        {
+                            "target": "src/auth.py:get_current_user",
+                            "kind": "signature",
+                            "before": "get_current_user(token) -> User",
+                            "after": "get_current_user(request) -> User | None",
+                            "expected_impact": "Callers must handle a missing user.",
+                            "claim_id": claim_a["claim_id"],
+                        },
+                    )
+                    assert contract["ok"]
+                    contract_id = contract["result"]["id"]
+
+                    inbox_b = await _call(agent_b, "inbox", {"mark_read": False})
+                    assert inbox_b["ok"]
+                    assert any(
+                        notice["kind"] == "contract_change"
+                        and notice["payload"]["contract_id"] == contract_id
+                        for notice in inbox_b["result"]["notices"]
+                    )
+                    assert any(
+                        event["type"] == "notice.created"
+                        and event["agent_id"] == agent_b_id
+                        for event in inbox_b["result"]["coordination_events"]
+                    )
+
+                    decision = await _call(
+                        agent_b,
+                        "log_decision",
+                        {
+                            "title": "Handle optional user",
+                            "description": "Check for None before using the current user.",
+                            "reasoning": "The auth contract now permits missing users.",
+                            "related_files": ["src/client.py"],
+                        },
+                    )
+                    assert decision["ok"]
+                    assert decision["result"]["agent_id"]
+                    assert decision["result"]["created_at"]
+
+                    brief = await _call(
+                        agent_b,
+                        "get_brief",
+                        {"task": "Update the auth caller", "paths": ["src/auth.py"]},
+                    )
+                    assert brief["ok"]
+                    assert "Path check: not available" in brief["result"]
+                    assert "Recent interface changes" in brief["result"]
+                    assert "Handle optional user" in brief["result"]
+
+                    heartbeat = await _call(
+                        agent_a,
+                        "heartbeat",
+                        {"claim_id": claim_a["claim_id"], "lease_seconds": 60},
+                    )
+                    assert heartbeat["ok"]
+                    assert heartbeat["result"]["status"] == "active"
+
+                    unauthorized_release = await _call(
+                        agent_b,
+                        "release",
+                        {"claim_id": claim_a["claim_id"], "summary": "try another agent"},
+                    )
+                    assert unauthorized_release["ok"] is False
+                    assert "403" in unauthorized_release["error"]
+
+                    races = await asyncio.gather(
+                        _call(
+                            agent_a,
+                            "claim",
+                            {"paths": ["src/race.py"], "intent": "Concurrent A"},
+                        ),
+                        _call(
+                            agent_b,
+                            "claim",
+                            {"paths": ["src/race.py"], "intent": "Concurrent B"},
+                        ),
+                    )
+                    race_statuses = [race["result"]["status"] for race in races]
+                    assert race_statuses.count("granted") == 1
+                    assert race_statuses.count("contested") == 1
+                    with service.repository.read() as connection:
+                        active_race_claims = connection.execute(
+                            """SELECT COUNT(DISTINCT claims.id)
+                               FROM claims
+                               JOIN claim_paths ON claim_paths.claim_id = claims.id
+                               WHERE claims.project_id = ? AND claims.status = 'active'
+                                 AND claim_paths.path = 'src/race.py'""",
+                            (project.id,),
+                        ).fetchone()[0]
+                    assert active_race_claims == 1
+                    winner_index = race_statuses.index("granted")
+                    winner_session = (agent_a, agent_b)[winner_index]
+                    winner_claim = races[winner_index]["result"]["claim_id"]
+                    await _call(
+                        winner_session,
+                        "release",
+                        {"claim_id": winner_claim, "summary": "Concurrent test cleanup"},
+                    )
+
+                    released_a = await _call(
+                        agent_a,
+                        "release",
+                        {"claim_id": claim_a["claim_id"], "summary": "Authentication complete"},
+                    )
+                    assert released_a["ok"]
+                    claimed_b_auth = await _call(
+                        agent_b,
+                        "claim",
+                        {
+                            "paths": ["src/auth.py"],
+                            "intent": "Adapt to new authentication interface",
+                        },
+                    )
+                    assert claimed_b_auth["ok"]
+                    assert claimed_b_auth["result"]["status"] == "granted"
+                    assert claim_b != claimed_b_auth["result"]["claim_id"]
+
+                    released_b = await _call(
+                        agent_b,
+                        "release",
+                        {
+                            "claim_id": claimed_b_auth["result"]["claim_id"],
+                            "summary": "Caller adapted",
+                        },
+                    )
+                    assert released_b["ok"]
+                    released_heartbeat = await _call(
+                        agent_b,
+                        "heartbeat",
+                        {"claim_id": claimed_b_auth["result"]["claim_id"]},
+                    )
+                    assert released_heartbeat["ok"] is False
+
+                    short_lease = await _call(
+                        agent_b,
+                        "claim",
+                        {
+                            "paths": ["src/short-lease.py"],
+                            "intent": "Verify expiration",
+                            "lease_seconds": 1,
+                        },
+                    )
+                    assert short_lease["ok"]
+                    await asyncio.sleep(1.1)
+                    expired_contract = await _call(
+                        agent_b,
+                        "declare_interface_change",
+                        {
+                            "target": "src/short-lease.py",
+                            "kind": "other",
+                            "before": "old",
+                            "after": "new",
+                            "expected_impact": "Expired claims cannot authorize declarations.",
+                            "claim_id": short_lease["result"]["claim_id"],
+                        },
+                    )
+                    assert expired_contract["ok"] is False
+                    expired_heartbeat = await _call(
+                        agent_b,
+                        "heartbeat",
+                        {"claim_id": short_lease["result"]["claim_id"]},
+                    )
+                    assert expired_heartbeat["ok"] is False
+                    check_after_expiry = await _call(
+                        agent_a,
+                        "check",
+                        {"paths": ["src/short-lease.py"]},
+                    )
+                    assert check_after_expiry["ok"]
+                    assert check_after_expiry["result"]["allowed"] is True
+
+            asyncio.run(scenario())
+
+            database_counts = service.repository.read()
+            with database_counts as connection:
+                assert connection.execute("SELECT COUNT(*) FROM contracts").fetchone()[0] == 1
+                assert connection.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] == 1
+                assert connection.execute("SELECT COUNT(*) FROM agents").fetchone()[0] == 2
+                assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] > 10
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+        assert not thread.is_alive()

@@ -1,0 +1,73 @@
+name: AgentVCS ownership verification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+    inputs:
+      base_sha:
+        description: Base commit SHA (defaults to the pull request base)
+        required: false
+        type: string
+      head_sha:
+        description: Head commit SHA (defaults to the pull request head)
+        required: false
+        type: string
+      head_ref:
+        description: Head branch for claim matching (defaults to the pull request head)
+        required: false
+        type: string
+    secrets:
+      AGENTVCS_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install AgentVCS CLI
+        run: python -m pip install -e .
+      - name: Validate required configuration
+        env:
+          AGENTVCS_SERVER_URL: ${{ vars.AGENTVCS_SERVER_URL }}
+          AGENTVCS_PROJECT_ID: ${{ vars.AGENTVCS_PROJECT_ID }}
+          AGENTVCS_TOKEN: ${{ secrets.AGENTVCS_TOKEN }}
+        run: |
+          missing=()
+          [[ -n "$AGENTVCS_SERVER_URL" ]] || missing+=("AGENTVCS_SERVER_URL repository variable")
+          [[ -n "$AGENTVCS_PROJECT_ID" ]] || missing+=("AGENTVCS_PROJECT_ID repository variable")
+          [[ -n "$AGENTVCS_TOKEN" ]] || missing+=("AGENTVCS_TOKEN repository secret")
+          if (( ${#missing[@]} )); then
+            printf 'Missing required AgentVCS configuration: %s\n' "${missing[*]}" >&2
+            exit 2
+          fi
+      - name: Verify pull request changes
+        env:
+          AGENTVCS_SERVER_URL: ${{ vars.AGENTVCS_SERVER_URL }}
+          AGENTVCS_PROJECT_ID: ${{ vars.AGENTVCS_PROJECT_ID }}
+          AGENTVCS_TOOL: ${{ vars.AGENTVCS_TOOL || 'codex' }}
+          AGENTVCS_AGENT_LABEL: ${{ vars.AGENTVCS_AGENT_LABEL || 'default' }}
+          AGENTVCS_REQUIRE_CLAIM: ${{ vars.AGENTVCS_REQUIRE_CLAIM || 'false' }}
+          AGENTVCS_TOKEN: ${{ secrets.AGENTVCS_TOKEN }}
+          AVCS_BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha }}
+          AVCS_HEAD_SHA: ${{ inputs.head_sha || github.event.pull_request.head.sha }}
+          AVCS_HEAD_REF: ${{ inputs.head_ref || github.event.pull_request.head.ref }}
+        run: |
+          if [[ -z "$AVCS_BASE_SHA" || -z "$AVCS_HEAD_SHA" || -z "$AVCS_HEAD_REF" ]]; then
+            echo "AgentVCS verification requires base SHA, head SHA, and head branch." >&2
+            exit 2
+          fi
+          avcs verify --mode all \
+            --base "$AVCS_BASE_SHA" \
+            --head "$AVCS_HEAD_SHA" \
+            --branch "$AVCS_HEAD_REF"

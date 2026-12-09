@@ -1,0 +1,151 @@
+# Implementation Log
+
+This log records which implementation steps were executed in each AgentVCS phase.
+Entries distinguish verified work from planned or unverified integrations.
+
+## Phase 0 — Project initialization
+
+**Status:** Complete.
+
+- Inspected the initially empty workspace and confirmed Git and Python availability.
+- Created the package layout, project metadata, environment example, README, architecture
+  overview, and initial decision log.
+- Initialized the local Git repository and virtual environment.
+- Recorded that the machine has Python 3.13 but not the specified Python 3.12 runtime.
+
+## Phase 1 — Claim engine, database, CLI, and event log
+
+**Status:** Implemented and tested.
+
+- Added SQLite/WAL schema and repository transactions.
+- Implemented projects, agent sessions, exclusive/shared claims, path overlap,
+  protected-path approval, expiration, heartbeat, release, notices, and sequenced
+  events.
+- Added authenticated REST endpoints and a REST-backed Typer CLI.
+- Added unit, API, CLI, and concurrent-claim tests; the recorded Phase 1 run passed
+  all 36 tests, including repeated concurrent-claim runs.
+- Pushed the Phase 1 initial commit to `main`.
+
+## Phase 2 — MCP integration and real AI-agent connectivity
+
+### Step 0 — Phase 1 verification
+
+**Status:** Complete; packaging findings recorded.
+
+- Inspected the project tree, project brief, README, architecture, decisions, and
+  dependency metadata.
+- Re-ran the existing tests: 36 passed.
+- Verified the `avcs` CLI help and previously smoke-tested FastAPI health/OpenAPI.
+- Confirmed Phase 1 has a notices table but no inbox API, contracts, or decisions.
+- Found the installed `mcp` dependency resolved to 2.3.0, whose API removed the
+  Phase 1-compatible `FastMCP` import. The project also has a top-level `mcp` package
+  name collision with the official SDK.
+- Editable installation is blocked on this machine because only Python 3.13.7 is
+  installed while the project correctly requires Python 3.12. No system Python was
+  installed or project runtime constraint weakened.
+- Installed clients found: VS Code 1.149.0 and the Claude Code VS Code extension
+  2.1.337. The `claude` command is not installed. Official VS Code and Claude Code MCP
+  configuration documentation was consulted; actual client connection remains to be
+  verified.
+
+### Implementation steps
+
+**Status:** Implemented; automated MCP stdio integration verified. Real client UI
+connection remains unverified.
+
+- **Steps 1–4:** Added `agentvcs_mcp` using official MCP SDK v1 stdio, startup config
+  and authenticated session binding, eight requested tools plus explicit heartbeat,
+  and delegation to the existing REST/service/database/claim engine. Tools do not
+  accept arbitrary project or agent IDs.
+- `inbox` returns agent-addressed recent event-log entries alongside notices; the
+  project does not add a generic chat/message store.
+- **Step 5:** Added VS Code Copilot portable `.mcp.json` and Claude Code stdio
+  configuration examples in `docs/mcp.md`, with secrets supplied via process
+  environment. VS Code 1.149.0 and Claude Code extension 2.1.337 are installed; the
+  `claude` CLI is absent. Official configuration docs were checked, but neither GUI
+  client connection could be verified here.
+- **Step 6:** Added an automated two-agent stdio scenario against a real Uvicorn
+  server and shared SQLite file. Agent A claims `src/auth.py`, declares a contract,
+  renews and releases; Agent B sees the conflict, claims another file, receives the
+  notice, records a decision, then claims `src/auth.py`. The test also races two MCP
+  claim calls and asserts exactly one winner.
+- **Step 7:** Added config and MCP integration tests covering tool registration,
+  successful and contested claims, checking without claiming, inbox, contract,
+  decision, brief, release, heartbeat, rejected expired/released heartbeat, missing
+  and invalid credentials, invalid project context, cross-agent release denial, and
+  REST visibility of MCP-created state.
+- **Step 8:** Updated README, architecture, decisions, and `docs/mcp.md`; documented
+  migration 002, tools, authentication, environment variables, leases, client
+  configuration, demonstration, troubleshooting, and validation limitations.
+- Database migration tracking now applies ordered SQL migrations once and records
+  schema version 002.
+- Full test suite: **42 passed** under the available Python 3.13 environment.
+  The critical MCP stdio/concurrency integration passed as part of this run.
+- Direct startup without `AGENTVCS_TOKEN` exits with code 2 and a clear stderr
+  message. Python 3.12 editable installation remains unverified because this host
+  does not have the project-required 3.12 runtime.
+
+## Audit follow-up — Project access hardening
+
+- Added migration 003 with explicit `project_members`; existing agent owners and
+  global administrators are backfilled. New projects include their creating
+  administrator as a member.
+- Added administrator-only human provisioning (token returned once), membership
+  grant/list/revoke endpoints, and claim staling on membership revocation.
+- Agent registration, agent-owned operations, availability checks, claims/events
+  listing, and protected-path listing now verify the authenticated human's project
+  membership.
+- Added a Python 3.12 GitHub Actions workflow for editable installation and the full
+  test suite. This workspace has only Python 3.13.7, so the remote Python 3.12 job
+  cannot be claimed as passed until CI runs.
+- The full suite now passes **45 tests** under Python 3.13.7, including project
+  membership denial, admin provisioning/grant/revocation, claim staling, migration
+  backfill, and the existing Phase 1–2 integration coverage.
+- Attempted a VS Code host check using an isolated local database and temporary
+  `.mcp.json`; active user input interrupted UI interaction before a tool call could
+  be verified. Removed the temporary config and database; no real credential was used.
+- The real MCP host/UI limitation and the intentionally deferred Phase 3+ roadmap
+  remain outstanding; no Git enforcement or dashboard phase was started.
+
+## Phase 3 — Git enforcement and repository integration
+
+**Status:** Implemented and locally tested; Python 3.12 and remote CI execution remain
+unverified.
+
+- **Step 0:** Reused the existing SQLite claim, membership, event, REST, MCP, and CLI
+  layers. Preserved all pre-existing uncommitted Phase 2 and access-hardening work.
+- **Steps 1 and 4:** Added safe Git repository discovery, branch/revision
+  validation, staged/worktree/all and revision-range inspection, NUL-delimited
+  rename/copy/new/deleted path handling, and merge-tree reconciliation.
+- **Step 2:** Added `avcs verify`; it obtains the current agent identity from the
+  authenticated human plus configured project/tool/label, checks branch-aware own
+  claims, other-agent exclusive overlaps, and protected paths, and emits JSON with
+  documented exit codes. Unclaimed changes warn by default and can be made
+  violations through `require_claim`.
+- **Step 3:** Added idempotent `avcs hooks install` / `uninstall`. Existing regular
+  pre-commit hooks are backed up and chained; modified managed hooks, symlinks, and
+  external hook paths are not overwritten. Local hooks visibly allow only ledger
+  transport failures; CI is fail-closed.
+- **Step 5:** Added a PR and reusable `workflow_call` workflow with Python 3.12,
+  configuration validation, GitHub variables/secrets, and base-to-head
+  verification. GitHub Actions cannot expose repository secrets to standard fork
+  PR workflows; identity mapping from PR author to AgentVCS human is not implemented.
+- **Step 6:** Added HMAC-verified `push`, `pull_request`, and `delete` webhooks,
+  repository association checks, payload and UUID validation, a durable delivery
+  registry (migration 004), and transactional deduplication/events. An optional
+  freshness timestamp is not treated as authenticated because GitHub's HMAC covers
+  only the raw body.
+- **Steps 7 and 8:** Added `avcs git status`, `git diff`, and `git reconcile`; updated
+  README, decisions, and `docs/git-integration.md` with configuration, usage,
+  workflow/webhook setup, and security limitations.
+- **Tests added:** Git parsing/diff/reconciliation, ownership and protected-path
+  checks, live pre-commit blocking and transfer, hook preservation, webhook HMAC,
+  replay deduplication, and workflow configuration.
+- **Validation:** The complete pytest suite passes **66 tests** under the available
+  Python 3.13 environment. Targeted Phase 3 tests pass (21 tests); the real local
+  Git-hook acceptance scenario blocks a conflicting commit and passes after claim
+  transfer. CLI help, Git status/diff smoke checks, and `git diff --check` pass.
+- **Limitations:** Python 3.12 is the declared project runtime but is not installed
+  on this host. The GitHub Actions workflow is validated locally as YAML/configuration,
+  not run on GitHub. No real GitHub webhook delivery or hosted AI-client connection
+  was available for end-to-end testing.

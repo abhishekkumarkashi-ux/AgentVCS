@@ -1,4 +1,6 @@
 from datetime import timedelta
+from pathlib import Path
+import sqlite3
 
 import pytest
 from pydantic import ValidationError
@@ -19,6 +21,7 @@ from server.services.core import (
     NotFoundError,
 )
 from server.services.paths import normalize_path, paths_overlap
+from server.storage.sqlite_repo import SQLiteRepository
 
 
 def claim_request(ledger, agent, *, paths, mode="exclusive", lease_seconds=1800, intent="implement feature"):
@@ -49,7 +52,64 @@ def test_sqlite_wal_and_foreign_keys_are_enabled(ledger):
         versions = connection.execute("SELECT version FROM schema_migrations").fetchall()
     assert journal_mode.lower() == "wal"
     assert foreign_keys == 1
-    assert [row["version"] for row in versions] == ["001_initial"]
+    assert [row["version"] for row in versions] == [
+        "001_initial",
+        "002_phase2_coordination",
+        "003_project_members",
+        "004_phase3_webhooks",
+    ]
+
+
+def test_project_member_migration_preserves_existing_agents_and_admin_access(tmp_path):
+    database = tmp_path / "existing.db"
+    migration_directory = Path(__file__).resolve().parents[1] / "server" / "storage" / "migrations"
+    connection = sqlite3.connect(database)
+    connection.executescript((migration_directory / "001_initial.sql").read_text(encoding="utf-8"))
+    connection.executescript(
+        (migration_directory / "002_phase2_coordination.sql").read_text(encoding="utf-8")
+    )
+    connection.executemany(
+        """INSERT INTO humans (id, name, token_hash, is_admin, created_at)
+           VALUES (?, ?, ?, ?, ?)""",
+        [
+            ("h_admin", "Admin", "admin-hash", 1, "2026-12-09T00:00:00Z"),
+            ("h_member", "Member", "member-hash", 0, "2026-12-09T00:00:00Z"),
+        ],
+    )
+    connection.execute(
+        """INSERT INTO projects (id, name, default_branch, created_at)
+           VALUES ('p_existing', 'Existing', 'main', '2026-12-09T00:00:00Z')"""
+    )
+    connection.execute(
+        """INSERT INTO agents (id, project_id, human_id, tool, label, last_seen)
+           VALUES ('a_existing', 'p_existing', 'h_member', 'codex', 'existing', NULL)"""
+    )
+    connection.commit()
+    connection.close()
+
+    repository = SQLiteRepository(database)
+    with repository.read() as connection:
+        members = {
+            row["human_id"]
+            for row in connection.execute(
+                "SELECT human_id FROM project_members WHERE project_id = 'p_existing'"
+            )
+        }
+        versions = {
+            row["version"]
+            for row in connection.execute("SELECT version FROM schema_migrations")
+        }
+    assert members == {"h_admin", "h_member"}
+    assert "003_project_members" in versions
+
+
+def test_initialize_grants_the_bootstrap_administrator_project_membership(tmp_path):
+    repository = SQLiteRepository(tmp_path / "initialized.db")
+    service = CoreService(repository)
+    human, _token, project = service.initialize("initial-project", "Administrator")
+
+    members = service.list_project_members(project.id, human["id"])
+    assert [member.human_id for member in members] == [human["id"]]
 
 
 def test_claim_creation_and_identical_reclaim_are_idempotent(ledger):
@@ -59,7 +119,12 @@ def test_claim_creation_and_identical_reclaim_are_idempotent(ledger):
     assert first.status == ClaimResultStatus.GRANTED
     assert second.claim_id == first.claim_id
     assert second.reused
-    assert len(ledger["service"].list_claims(ledger["project"].id).claims) == 1
+    assert len(
+        ledger["service"].list_claims(
+            ledger["project"].id,
+            human_id=ledger["admin"]["id"],
+        ).claims
+    ) == 1
 
 
 def test_reclaim_merges_multiple_overlapping_claims(ledger):
@@ -75,7 +140,10 @@ def test_reclaim_merges_multiple_overlapping_claims(ledger):
         claim_request(ledger, ledger["agent_one"], paths=["src/a.py", "src/b.py"]),
         ledger["human_one"]["id"],
     )
-    active = ledger["service"].list_claims(ledger["project"].id).claims
+    active = ledger["service"].list_claims(
+        ledger["project"].id,
+        human_id=ledger["admin"]["id"],
+    ).claims
     assert first.claim_id != second.claim_id
     assert merged.claim_id == first.claim_id
     assert len(active) == 1
@@ -175,6 +243,7 @@ def test_expired_claim_becomes_stale_and_is_taken_over(ledger):
     claims = ledger["service"].list_claims(
         ledger["project"].id,
         statuses=["active", "stale", "abandoned"],
+        human_id=ledger["admin"]["id"],
     ).claims
     statuses = {claim.id: claim.status.value for claim in claims}
     assert new_claim.status == ClaimResultStatus.GRANTED
@@ -243,7 +312,10 @@ def test_release_is_owned_and_idempotent(ledger):
     )
     assert released.status == "done"
     assert again.already_released
-    assert ledger["service"].list_claims(ledger["project"].id).claims == []
+    assert ledger["service"].list_claims(
+        ledger["project"].id,
+        human_id=ledger["admin"]["id"],
+    ).claims == []
 
 
 def test_protected_path_requires_admin_approval(ledger):
@@ -253,7 +325,12 @@ def test_protected_path_requires_admin_approval(ledger):
         ledger["human_one"]["id"],
     )
     assert result.status == ClaimResultStatus.NEEDS_APPROVAL
-    assert ledger["service"].check(ledger["project"].id, ["db/schema.sql"], "exclusive").needs_approval
+    assert ledger["service"].check(
+        ledger["project"].id,
+        ["db/schema.sql"],
+        "exclusive",
+        human_id=ledger["human_one"]["id"],
+    ).needs_approval
     approved = ledger["service"].approve_claim(result.claim_id, ledger["admin"]["id"])
     assert approved.status == "active"
     with pytest.raises(ForbiddenError):
@@ -274,10 +351,17 @@ def test_events_are_sequenced_and_replayable(ledger):
         claim_request(ledger, ledger["agent_one"], paths=["src/auth.py"]),
         ledger["human_one"]["id"],
     )
-    events = ledger["service"].list_events(ledger["project"].id)
+    events = ledger["service"].list_events(
+        ledger["project"].id,
+        human_id=ledger["admin"]["id"],
+    )
     assert [event.seq for event in events] == sorted(event.seq for event in events)
     assert any(event.type == "claim.created" for event in events)
-    assert ledger["service"].list_events(ledger["project"].id, since=events[-1].seq) == []
+    assert ledger["service"].list_events(
+        ledger["project"].id,
+        since=events[-1].seq,
+        human_id=ledger["admin"]["id"],
+    ) == []
 
 
 def test_unknown_agent_and_project_are_rejected(ledger):
@@ -296,8 +380,15 @@ def test_unknown_agent_and_project_are_rejected(ledger):
 def test_duplicate_project_rejected(ledger):
     with pytest.raises(DuplicateError):
         ledger["service"].create_project(
-            ProjectCreate(name="sample", repo_url="https://example.test/sample.git")
+            ProjectCreate(name="sample", repo_url="https://example.test/sample.git"),
+            ledger["admin"]["id"],
         )
-    ledger["service"].create_project(ProjectCreate(name="local-only"))
+    ledger["service"].create_project(
+        ProjectCreate(name="local-only"),
+        ledger["admin"]["id"],
+    )
     with pytest.raises(DuplicateError):
-        ledger["service"].create_project(ProjectCreate(name="local-only"))
+        ledger["service"].create_project(
+            ProjectCreate(name="local-only"),
+            ledger["admin"]["id"],
+        )

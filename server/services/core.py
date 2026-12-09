@@ -6,6 +6,7 @@ import json
 import secrets
 import sqlite3
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from server.models.schemas import (
@@ -21,11 +22,17 @@ from server.models.schemas import (
     ClaimResultStatus,
     ClaimWarning,
     ConflictOwner,
+    ContractCreate,
+    ContractRead,
+    DecisionCreate,
+    DecisionRead,
     EventRead,
     HeartbeatResult,
+    ProjectMemberRead,
     ProjectCreate,
     ProjectRead,
     ReleaseResult,
+    NoticeRead,
 )
 from server.services.paths import normalize_path, normalize_policy_pattern, paths_overlap, policy_matches
 from server.storage.interfaces import Repository, Transaction
@@ -98,6 +105,11 @@ class CoreService:
                        VALUES (?, ?, NULL, 'main', ?)""",
                     (project_id, project_name, now),
                 )
+                connection.execute(
+                    """INSERT INTO project_members (project_id, human_id, granted_by, granted_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (project_id, human_id, human_id, now),
+                )
                 self._append_event(
                     connection,
                     project_id,
@@ -145,15 +157,21 @@ class CoreService:
             ).fetchone()
         return dict(row) if row else None
 
-    def create_project(self, request: ProjectCreate) -> ProjectRead:
+    def create_project(self, request: ProjectCreate, creator_human_id: str) -> ProjectRead:
         project_id = new_id("p")
         created_at = timestamp(self.clock())
         try:
             with self.repository.transaction(immediate=True) as connection:
+                self._require_admin(connection, creator_human_id)
                 connection.execute(
                     """INSERT INTO projects (id, name, repo_url, default_branch, created_at)
                        VALUES (?, ?, ?, ?, ?)""",
                     (project_id, request.name, request.repo_url, request.default_branch, created_at),
+                )
+                connection.execute(
+                    """INSERT INTO project_members (project_id, human_id, granted_by, granted_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (project_id, creator_human_id, creator_human_id, created_at),
                 )
                 self._append_event(
                     connection,
@@ -174,12 +192,102 @@ class CoreService:
             created_at=created_at,
         )
 
+    def add_project_member(
+        self,
+        project_id: str,
+        human_id: str,
+        granted_by: str,
+    ) -> ProjectMemberRead:
+        granted_at = timestamp(self.clock())
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_admin(connection, granted_by)
+            self._require_project(connection, project_id)
+            if connection.execute("SELECT 1 FROM humans WHERE id = ?", (human_id,)).fetchone() is None:
+                raise NotFoundError(f"human {human_id!r} does not exist")
+            inserted = connection.execute(
+                """INSERT OR IGNORE INTO project_members
+                   (project_id, human_id, granted_by, granted_at) VALUES (?, ?, ?, ?)""",
+                (project_id, human_id, granted_by, granted_at),
+            )
+            member = connection.execute(
+                """SELECT pm.project_id, pm.human_id, h.name AS human_name,
+                          pm.granted_by, pm.granted_at
+                   FROM project_members pm JOIN humans h ON h.id = pm.human_id
+                   WHERE pm.project_id = ? AND pm.human_id = ?""",
+                (project_id, human_id),
+            ).fetchone()
+            if inserted.rowcount == 1:
+                self._append_event(
+                    connection,
+                    project_id,
+                    "project.member_added",
+                    None,
+                    None,
+                    {"human_id": human_id, "granted_by": granted_by},
+                    granted_at,
+                )
+            return ProjectMemberRead(**dict(member))
+
+    def list_project_members(self, project_id: str, requester_id: str) -> list[ProjectMemberRead]:
+        with self.repository.read() as connection:
+            self._require_admin(connection, requester_id)
+            self._require_project(connection, project_id)
+            rows = connection.execute(
+                """SELECT pm.project_id, pm.human_id, h.name AS human_name,
+                          pm.granted_by, pm.granted_at
+                   FROM project_members pm JOIN humans h ON h.id = pm.human_id
+                   WHERE pm.project_id = ? ORDER BY h.name, pm.human_id""",
+                (project_id,),
+            ).fetchall()
+        return [ProjectMemberRead(**dict(row)) for row in rows]
+
+    def remove_project_member(self, project_id: str, human_id: str, removed_by: str) -> None:
+        now_text = timestamp(self.clock())
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_admin(connection, removed_by)
+            self._require_project(connection, project_id)
+            member = connection.execute(
+                "SELECT 1 FROM project_members WHERE project_id = ? AND human_id = ?",
+                (project_id, human_id),
+            ).fetchone()
+            if member is None:
+                raise NotFoundError(f"human {human_id!r} is not a member of project {project_id!r}")
+            claims = connection.execute(
+                """SELECT c.id, c.agent_id FROM claims c
+                   JOIN agents a ON a.id = c.agent_id
+                   WHERE c.project_id = ? AND a.human_id = ?
+                     AND c.status IN ('active', 'pending_approval')""",
+                (project_id, human_id),
+            ).fetchall()
+            for claim in claims:
+                connection.execute("UPDATE claims SET status = 'stale' WHERE id = ?", (claim["id"],))
+                self._append_event(
+                    connection,
+                    project_id,
+                    "claim.stale",
+                    claim["agent_id"],
+                    claim["id"],
+                    {"reason": "project membership revoked"},
+                    now_text,
+                )
+            connection.execute(
+                "DELETE FROM project_members WHERE project_id = ? AND human_id = ?",
+                (project_id, human_id),
+            )
+            self._append_event(
+                connection,
+                project_id,
+                "project.member_removed",
+                None,
+                None,
+                {"human_id": human_id, "removed_by": removed_by},
+                now_text,
+            )
+
     def register_agent(self, request: AgentCreate, human_id: str) -> AgentRead:
         now = timestamp(self.clock())
         with self.repository.transaction(immediate=True) as connection:
-            project = connection.execute("SELECT id FROM projects WHERE id = ?", (request.project_id,)).fetchone()
-            if project is None:
-                raise NotFoundError(f"project {request.project_id!r} does not exist")
+            self._require_project_member(connection, request.project_id, human_id)
             existing = connection.execute(
                 """SELECT id, project_id, human_id, tool, label, last_seen
                    FROM agents WHERE project_id = ? AND human_id = ? AND tool = ? AND label = ?""",
@@ -243,14 +351,255 @@ class CoreService:
                 now,
             )
 
-    def list_protected_paths(self, project_id: str) -> list[str]:
+    def list_protected_paths(self, project_id: str, human_id: str) -> list[str]:
         with self.repository.read() as connection:
-            self._require_project(connection, project_id)
+            self._require_project_member(connection, project_id, human_id)
             rows = connection.execute(
                 "SELECT pattern FROM path_policies WHERE project_id = ? ORDER BY pattern",
                 (project_id,),
             ).fetchall()
         return [row["pattern"] for row in rows]
+
+    def get_ledger(
+        self,
+        project_id: str,
+        agent_id: str,
+        human_id: str,
+        event_limit: int = 25,
+    ) -> dict[str, Any]:
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_agent(connection, project_id, agent_id, human_id)
+
+        claims = self.list_claims(project_id, human_id=human_id).claims
+        with self.repository.read() as connection:
+            agents = connection.execute(
+                """SELECT a.id, a.human_id, h.name AS human, a.tool, a.label, a.last_seen
+                   FROM agents a JOIN humans h ON h.id = a.human_id
+                   WHERE a.project_id = ? ORDER BY a.last_seen DESC, a.id""",
+                (project_id,),
+            ).fetchall()
+            contracts = connection.execute(
+                """SELECT * FROM contracts WHERE project_id = ?
+                   ORDER BY created_at DESC, id DESC LIMIT 20""",
+                (project_id,),
+            ).fetchall()
+            decisions = connection.execute(
+                """SELECT * FROM decisions WHERE project_id = ?
+                   ORDER BY created_at DESC, id DESC LIMIT 20""",
+                (project_id,),
+            ).fetchall()
+            recent_events = connection.execute(
+                """SELECT seq, project_id, type, agent_id, claim_id, payload_json, ts
+                   FROM events WHERE project_id = ? ORDER BY seq DESC LIMIT ?""",
+                (project_id, event_limit),
+            ).fetchall()
+        return {
+            "project_id": project_id,
+            "claims": [claim.model_dump(mode="json") for claim in claims],
+            "agents": [dict(agent) for agent in agents],
+            "contracts": [self._contract_record(row) for row in contracts],
+            "decisions": [self._decision_record(row) for row in decisions],
+            "recent_events": [
+                EventRead(
+                    seq=row["seq"],
+                    project_id=row["project_id"],
+                    type=row["type"],
+                    agent_id=row["agent_id"],
+                    claim_id=row["claim_id"],
+                    payload=json.loads(row["payload_json"]),
+                    ts=row["ts"],
+                ).model_dump(mode="json")
+                for row in reversed(recent_events)
+            ],
+        }
+
+    def declare_interface_change(self, request: ContractCreate, human_id: str) -> ContractRead:
+        now_text = timestamp(self.clock())
+        contract_id = new_id("ct")
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_agent(connection, request.project_id, request.agent_id, human_id)
+            self._expire_claims(connection, request.project_id, now_text)
+            intent = ""
+            if request.claim_id:
+                claim = connection.execute(
+                    "SELECT agent_id, status, intent FROM claims WHERE id = ? AND project_id = ?",
+                    (request.claim_id, request.project_id),
+                ).fetchone()
+                if claim is None:
+                    raise NotFoundError(f"claim {request.claim_id!r} does not exist in this project")
+                if claim["agent_id"] != request.agent_id:
+                    raise ForbiddenError("a contract can only reference the caller's own claim")
+                if claim["status"] != "active":
+                    raise ConflictError("a contract must reference an active claim")
+                intent = claim["intent"]
+
+            affected = connection.execute(
+                """SELECT DISTINCT a.id FROM agents a
+                   JOIN claims c ON c.agent_id = a.id AND c.status = 'active'
+                   WHERE a.project_id = ? AND a.id != ?
+                   ORDER BY a.id""",
+                (request.project_id, request.agent_id),
+            ).fetchall()
+            affected_agents = [row["id"] for row in affected]
+            likely_impact: dict[str, Any] = {
+                "analysis_complete": False,
+                "description": "Potential impact is unverified; detailed dependency analysis is planned for Phase 4.",
+                "affected_agents": affected_agents,
+                "affected_files": [],
+            }
+            connection.execute(
+                """INSERT INTO contracts (
+                       id, project_id, claim_id, agent_id, target, kind, before_text, after_text,
+                       expected_impact, status, blast_json, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)""",
+                (
+                    contract_id,
+                    request.project_id,
+                    request.claim_id,
+                    request.agent_id,
+                    request.target,
+                    request.kind.value,
+                    request.before,
+                    request.after,
+                    request.expected_impact,
+                    json.dumps(likely_impact, sort_keys=True),
+                    now_text,
+                ),
+            )
+            self._append_event(
+                connection,
+                request.project_id,
+                "contract.declared",
+                request.agent_id,
+                request.claim_id,
+                {
+                    "contract_id": contract_id,
+                    "target": request.target,
+                    "kind": request.kind.value,
+                    "before": request.before,
+                    "after": request.after,
+                    "expected_impact": request.expected_impact,
+                    "author_intent": intent,
+                    "likely_impact": likely_impact,
+                },
+                now_text,
+            )
+            for target_agent in affected_agents:
+                self._create_notice(
+                    connection,
+                    request.project_id,
+                    target_agent,
+                    "contract_change",
+                    {
+                        "contract_id": contract_id,
+                        "target": request.target,
+                        "kind": request.kind.value,
+                        "before": request.before,
+                        "after": request.after,
+                        "expected_impact": request.expected_impact,
+                        "author_intent": intent,
+                        "analysis_complete": False,
+                    },
+                    now_text,
+                )
+            row = connection.execute(
+                "SELECT * FROM contracts WHERE id = ?",
+                (contract_id,),
+            ).fetchone()
+        return ContractRead(**self._contract_record(row))
+
+    def list_inbox(
+        self,
+        project_id: str,
+        agent_id: str,
+        human_id: str,
+        *,
+        unread_only: bool = True,
+        mark_read: bool = True,
+        limit: int = 100,
+    ) -> list[NoticeRead]:
+        if not 1 <= limit <= 500:
+            raise ValueError("inbox limit must be between 1 and 500")
+        now_text = timestamp(self.clock())
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_agent(connection, project_id, agent_id, human_id)
+            query = """SELECT * FROM notices WHERE project_id = ? AND to_agent = ?"""
+            parameters: list[Any] = [project_id, agent_id]
+            if unread_only:
+                query += " AND read_at IS NULL"
+            query += " ORDER BY created_at, id LIMIT ?"
+            parameters.append(limit)
+            rows = connection.execute(query, tuple(parameters)).fetchall()
+            if mark_read:
+                for row in rows:
+                    if row["read_at"] is not None:
+                        continue
+                    connection.execute(
+                        "UPDATE notices SET read_at = ? WHERE id = ? AND read_at IS NULL",
+                        (now_text, row["id"]),
+                    )
+                    self._append_event(
+                        connection,
+                        project_id,
+                        "notice.read",
+                        agent_id,
+                        None,
+                        {"notice_id": row["id"]},
+                        now_text,
+                    )
+            return [
+                NoticeRead(
+                    id=row["id"],
+                    project_id=row["project_id"],
+                    to_agent=row["to_agent"],
+                    kind=row["kind"],
+                    payload=json.loads(row["payload_json"]),
+                    created_at=row["created_at"],
+                    read_at=now_text if mark_read and row["read_at"] is None else row["read_at"],
+                )
+                for row in rows
+            ]
+
+    def log_decision(self, request: DecisionCreate, human_id: str) -> DecisionRead:
+        decision_id = new_id("d")
+        now_text = timestamp(self.clock())
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_agent(connection, request.project_id, request.agent_id, human_id)
+            connection.execute(
+                """INSERT INTO decisions (
+                       id, project_id, agent_id, title, description, reasoning, related_files_json, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    decision_id,
+                    request.project_id,
+                    request.agent_id,
+                    request.title,
+                    request.description,
+                    request.reasoning,
+                    json.dumps(request.related_files),
+                    now_text,
+                ),
+            )
+            self._append_event(
+                connection,
+                request.project_id,
+                "decision.logged",
+                request.agent_id,
+                None,
+                {
+                    "decision_id": decision_id,
+                    "title": request.title,
+                    "description": request.description,
+                    "reasoning": request.reasoning,
+                    "related_files": request.related_files,
+                },
+                now_text,
+            )
+            row = connection.execute(
+                "SELECT * FROM decisions WHERE id = ?",
+                (decision_id,),
+            ).fetchone()
+        return DecisionRead(**self._decision_record(row))
 
     def claim(self, request: ClaimCreate, human_id: str) -> ClaimResult:
         now = self.clock()
@@ -331,6 +680,7 @@ class CoreService:
                 )
                 return ClaimResult(
                     status=ClaimResultStatus.CONTESTED,
+                    paths=request.paths,
                     conflicts=conflicts,
                     warnings=warnings,
                     suggestion="Choose non-overlapping paths or ask the claim owner before editing.",
@@ -450,6 +800,8 @@ class CoreService:
                 return ClaimResult(
                     status=ClaimResultStatus.NEEDS_APPROVAL,
                     claim_id=claim_id,
+                    paths=request.paths,
+                    lease_expires_at=expires_at,
                     warnings=warnings,
                     suggestion="Wait for a project administrator to approve this protected-path claim.",
                     reused=reused,
@@ -489,6 +841,8 @@ class CoreService:
             return ClaimResult(
                 status=ClaimResultStatus.GRANTED_WITH_WARNINGS if warnings else ClaimResultStatus.GRANTED,
                 claim_id=claim_id,
+                paths=request.paths,
+                lease_expires_at=expires_at,
                 warnings=warnings,
                 reused=reused,
             )
@@ -509,9 +863,10 @@ class CoreService:
         now_text = timestamp(self.clock())
         with self.repository.transaction(immediate=True) as connection:
             self._require_project(connection, project_id)
+            if human_id is None:
+                raise ForbiddenError("human identity is required when checking project availability")
+            self._require_project_member(connection, project_id, human_id)
             if agent_id is not None:
-                if human_id is None:
-                    raise ForbiddenError("human identity is required when checking as an agent")
                 self._require_agent(connection, project_id, agent_id, human_id)
             self._expire_claims(connection, project_id, now_text)
             policies = [
@@ -671,10 +1026,16 @@ class CoreService:
             )
             return self._claim_by_id(connection, claim_id)
 
-    def list_claims(self, project_id: str, statuses: list[str] | None = None) -> ClaimList:
+    def list_claims(
+        self,
+        project_id: str,
+        statuses: list[str] | None = None,
+        *,
+        human_id: str,
+    ) -> ClaimList:
         now_text = timestamp(self.clock())
         with self.repository.transaction(immediate=True) as connection:
-            self._require_project(connection, project_id)
+            self._require_project_member(connection, project_id, human_id)
             self._expire_claims(connection, project_id, now_text)
             if statuses:
                 allowed = {"active", "stale", "done", "abandoned", "pending_approval"}
@@ -693,11 +1054,18 @@ class CoreService:
                 ).fetchall()
             return ClaimList(claims=[self._claim_by_id(connection, row["id"]) for row in rows])
 
-    def list_events(self, project_id: str, since: int = 0, limit: int = 500) -> list[EventRead]:
+    def list_events(
+        self,
+        project_id: str,
+        since: int = 0,
+        limit: int = 500,
+        *,
+        human_id: str,
+    ) -> list[EventRead]:
         if since < 0 or limit < 1:
             raise ValueError("event cursor must be non-negative and limit must be positive")
         with self.repository.read() as connection:
-            self._require_project(connection, project_id)
+            self._require_project_member(connection, project_id, human_id)
             rows = connection.execute(
                 """SELECT seq, project_id, type, agent_id, claim_id, payload_json, ts
                    FROM events WHERE project_id = ? AND seq > ? ORDER BY seq LIMIT ?""",
@@ -715,6 +1083,230 @@ class CoreService:
             )
             for row in rows
         ]
+
+    def process_github_delivery(
+        self,
+        *,
+        delivery_id: str,
+        event_type: str,
+        repository: str,
+        payload_sha256: str,
+        branch: str | None,
+        action: str | None = None,
+        merged: bool = False,
+        pull_request_number: int | None = None,
+    ) -> dict[str, Any]:
+        now_text = timestamp(self.clock())
+        repository_slug = self._repository_slug(repository)
+        if repository_slug is None:
+            raise ValueError("webhook repository must identify an owner and repository")
+        with self.repository.transaction(immediate=True) as connection:
+            projects = connection.execute(
+                "SELECT id, repo_url FROM projects WHERE repo_url IS NOT NULL ORDER BY id"
+            ).fetchall()
+            matching_projects = [
+                row
+                for row in projects
+                if self._repository_slug(row["repo_url"]) == repository_slug
+            ]
+            if not matching_projects:
+                raise NotFoundError(
+                    f"GitHub repository {repository!r} is not registered to an AgentVCS project"
+                )
+            if len(matching_projects) != 1:
+                raise ConflictError(
+                    f"GitHub repository {repository!r} is associated with multiple projects"
+                )
+            project_id = matching_projects[0]["id"]
+
+            existing = connection.execute(
+                "SELECT payload_sha256 FROM webhook_deliveries WHERE delivery_id = ?",
+                (delivery_id,),
+            ).fetchone()
+            if existing is not None:
+                if existing["payload_sha256"] != payload_sha256:
+                    raise ConflictError("GitHub delivery ID was already used with a different payload")
+                return {
+                    "delivery_id": delivery_id,
+                    "project_id": project_id,
+                    "event_type": event_type,
+                    "duplicate": True,
+                    "affected_claims": [],
+                }
+
+            repeated_payload = connection.execute(
+                """SELECT delivery_id FROM webhook_deliveries
+                   WHERE project_id = ? AND payload_sha256 = ? LIMIT 1""",
+                (project_id, payload_sha256),
+            ).fetchone()
+            duplicate_payload = repeated_payload is not None
+            connection.execute(
+                """INSERT INTO webhook_deliveries
+                   (delivery_id, project_id, event_type, payload_sha256, received_at, processed)
+                   VALUES (?, ?, ?, ?, ?, 0)""",
+                (delivery_id, project_id, event_type, payload_sha256, now_text),
+            )
+            if duplicate_payload:
+                return {
+                    "delivery_id": delivery_id,
+                    "project_id": project_id,
+                    "event_type": event_type,
+                    "duplicate": True,
+                    "affected_claims": [],
+                }
+
+            affected_claims: list[str] = []
+            if event_type == "push" and branch is not None:
+                connection.execute(
+                    """UPDATE contracts SET status = 'committed'
+                       WHERE project_id = ? AND status = 'proposed'
+                         AND claim_id IN (
+                             SELECT id FROM claims
+                             WHERE project_id = ? AND branch = ? AND status = 'active'
+                         )""",
+                    (project_id, project_id, branch),
+                )
+                self._append_event(
+                    connection,
+                    project_id,
+                    "webhook.push",
+                    None,
+                    None,
+                    {"repository": repository_slug, "branch": branch},
+                    now_text,
+                )
+            elif event_type == "pull_request" and action == "closed" and merged and branch is not None:
+                rows = connection.execute(
+                    """SELECT id, agent_id FROM claims
+                       WHERE project_id = ? AND branch = ?
+                         AND status IN ('active', 'pending_approval')
+                       ORDER BY id""",
+                    (project_id, branch),
+                ).fetchall()
+                affected_claims = [row["id"] for row in rows]
+                summary = f"merged by GitHub pull request #{pull_request_number}"
+                for row in rows:
+                    connection.execute(
+                        """UPDATE claims SET status = 'done', released_at = ?, summary = ?
+                           WHERE id = ?""",
+                        (now_text, summary, row["id"]),
+                    )
+                    self._append_event(
+                        connection,
+                        project_id,
+                        "claim.released",
+                        row["agent_id"],
+                        row["id"],
+                        {"summary": summary, "source": "github_webhook"},
+                        now_text,
+                    )
+                if affected_claims:
+                    placeholders = ",".join("?" for _ in affected_claims)
+                    connection.execute(
+                        f"""UPDATE contracts SET status = 'merged'
+                            WHERE project_id = ? AND status IN ('proposed', 'committed')
+                              AND claim_id IN ({placeholders})""",
+                        (project_id, *affected_claims),
+                    )
+                self._append_event(
+                    connection,
+                    project_id,
+                    "webhook.merge",
+                    None,
+                    None,
+                    {
+                        "repository": repository_slug,
+                        "branch": branch,
+                        "pull_request": pull_request_number,
+                        "claims_released": affected_claims,
+                    },
+                    now_text,
+                )
+            elif event_type == "delete" and branch is not None:
+                rows = connection.execute(
+                    """SELECT id, agent_id FROM claims
+                       WHERE project_id = ? AND branch = ?
+                         AND status IN ('active', 'pending_approval')
+                       ORDER BY id""",
+                    (project_id, branch),
+                ).fetchall()
+                affected_claims = [row["id"] for row in rows]
+                for row in rows:
+                    connection.execute(
+                        """UPDATE claims SET status = 'abandoned', released_at = ?,
+                                  summary = 'branch deleted by GitHub'
+                           WHERE id = ?""",
+                        (now_text, row["id"]),
+                    )
+                    self._append_event(
+                        connection,
+                        project_id,
+                        "claim.abandoned",
+                        row["agent_id"],
+                        row["id"],
+                        {"reason": "GitHub branch deleted", "branch": branch},
+                        now_text,
+                    )
+                self._append_event(
+                    connection,
+                    project_id,
+                    "webhook.delete",
+                    None,
+                    None,
+                    {
+                        "repository": repository_slug,
+                        "branch": branch,
+                        "claims_abandoned": affected_claims,
+                    },
+                    now_text,
+                )
+            else:
+                self._append_event(
+                    connection,
+                    project_id,
+                    "webhook.ignored",
+                    None,
+                    None,
+                    {
+                        "repository": repository_slug,
+                        "event_type": event_type,
+                        "action": action,
+                    },
+                    now_text,
+                )
+            connection.execute(
+                "UPDATE webhook_deliveries SET processed = 1 WHERE delivery_id = ?",
+                (delivery_id,),
+            )
+            return {
+                "delivery_id": delivery_id,
+                "project_id": project_id,
+                "event_type": event_type,
+                "duplicate": False,
+                "branch": branch,
+                "affected_claims": affected_claims,
+            }
+
+    @staticmethod
+    def _repository_slug(value: str) -> str | None:
+        value = value.strip()
+        if not value:
+            return None
+        if "://" in value:
+            path = urlsplit(value).path
+        elif "@" in value.partition(":")[0] and ":" in value:
+            path = value.split(":", 1)[1]
+        else:
+            path = value
+        parts = [part for part in path.strip("/").split("/") if part]
+        if len(parts) < 2:
+            return None
+        owner, repository = parts[-2:]
+        if repository.endswith(".git"):
+            repository = repository[:-4]
+        if not owner or not repository or any(char in owner + repository for char in "?#"):
+            return None
+        return f"{owner}/{repository}".casefold()
 
     def _expire_claims(self, connection: Transaction, project_id: str, now_text: str) -> None:
         expired = connection.execute(
@@ -801,9 +1393,52 @@ class CoreService:
             paths=[ClaimPathRead(path=path["path"], mode=path["mode"]) for path in paths],
         )
 
+    @staticmethod
+    def _contract_record(row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "claim_id": row["claim_id"],
+            "agent_id": row["agent_id"],
+            "target": row["target"],
+            "kind": row["kind"],
+            "before": row["before_text"] or "",
+            "after": row["after_text"] or "",
+            "expected_impact": row["expected_impact"],
+            "status": row["status"],
+            "likely_impact": json.loads(row["blast_json"] or "{}"),
+            "created_at": row["created_at"],
+        }
+
+    @staticmethod
+    def _decision_record(row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "agent_id": row["agent_id"],
+            "title": row["title"],
+            "description": row["description"],
+            "reasoning": row["reasoning"],
+            "related_files": json.loads(row["related_files_json"]),
+            "created_at": row["created_at"],
+        }
+
     def _require_project(self, connection: Transaction, project_id: str) -> None:
         if connection.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
             raise NotFoundError(f"project {project_id!r} does not exist")
+
+    def _require_project_member(
+        self,
+        connection: Transaction,
+        project_id: str,
+        human_id: str,
+    ) -> None:
+        self._require_project(connection, project_id)
+        if connection.execute(
+            "SELECT 1 FROM project_members WHERE project_id = ? AND human_id = ?",
+            (project_id, human_id),
+        ).fetchone() is None:
+            raise ForbiddenError("human is not a member of this project")
 
     def _require_agent(
         self,
@@ -812,6 +1447,7 @@ class CoreService:
         agent_id: str,
         human_id: str,
     ) -> dict[str, Any]:
+        self._require_project_member(connection, project_id, human_id)
         row = connection.execute(
             "SELECT * FROM agents WHERE id = ? AND project_id = ?",
             (agent_id, project_id),

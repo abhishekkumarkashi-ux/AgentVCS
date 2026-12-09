@@ -16,7 +16,12 @@ def ledger(tmp_path):
     admin, admin_token = service.create_human("Admin", is_admin=True)
     human_one, token_one = service.create_human("Asha")
     human_two, token_two = service.create_human("Ravi")
-    project = service.create_project(ProjectCreate(name="sample", repo_url="https://example.test/sample.git"))
+    project = service.create_project(
+        ProjectCreate(name="sample", repo_url="https://example.test/sample.git"),
+        admin["id"],
+    )
+    service.add_project_member(project.id, human_one["id"], admin["id"])
+    service.add_project_member(project.id, human_two["id"], admin["id"])
     agent_one = service.register_agent(
         AgentCreate(project_id=project.id, tool="codex", label="agent-one"),
         human_one["id"],

@@ -10,6 +10,10 @@ class LedgerClientError(Exception):
     """Raised when the ledger API rejects a request or cannot be reached."""
 
 
+class LedgerUnavailableError(LedgerClientError):
+    """Raised when the ledger cannot be reached or returns a server error."""
+
+
 class LedgerClient:
     def __init__(
         self,
@@ -33,14 +37,21 @@ class LedgerClient:
         return self
 
     def __exit__(self, _exc_type, _exc, _traceback) -> None:
+        self.close()
+
+    def close(self) -> None:
         self._client.close()
 
     def request(self, method: str, path: str, **kwargs: Any) -> Any:
         try:
             response = self._client.request(method, path, **kwargs)
+        except httpx.TransportError as error:
+            raise LedgerUnavailableError(
+                f"could not reach AgentVCS at {self.base_url}: {error}"
+            ) from error
         except httpx.HTTPError as error:
             raise LedgerClientError(
-                f"could not reach AgentVCS at {self.base_url}: {error}"
+                f"AgentVCS request failed at {self.base_url}: {error}"
             ) from error
         if response.is_error:
             try:
@@ -55,6 +66,10 @@ class LedgerClient:
             ):
                 return body
             detail = body.get("detail", body) if isinstance(body, dict) else body
+            if response.status_code >= 500:
+                raise LedgerUnavailableError(
+                    f"AgentVCS returned HTTP {response.status_code}: {detail}"
+                )
             raise LedgerClientError(f"AgentVCS returned HTTP {response.status_code}: {detail}")
         if response.status_code == 204:
             return None

@@ -14,7 +14,8 @@ not store project source code.
 - `server/worker/`: the one-process background analysis worker.
 - `server/integrations/`: Git and GitHub integration.
 - `cli/`: Typer commands that use the shared service layer.
-- `mcp/`: MCP tools and stdio transport.
+- `agentvcs_mcp/`: official MCP SDK tools and stdio transport, calling the
+  authenticated REST API rather than opening a second repository connection.
 - `web/`: Jinja2 templates, static assets, and SSE endpoints.
 
 ## Data flow
@@ -34,6 +35,8 @@ The initial migration creates:
 - `humans`: display name, administrator flag, and unique SHA-256 token hash.
 - `projects`: repository metadata and default branch.
 - `agents`: human-owned project sessions, uniquely keyed by project/human/tool/label.
+- `project_members`: administrator-granted project access for humans. Existing agent
+  owners and global administrators are backfilled during migration 003.
 - `claims` and `claim_paths`: lease/status metadata and one mode per normalized path.
 - `path_policies`: protected path patterns configured by an administrator.
 - `notices`: pull-based overlap notices for shared-claim dependents.
@@ -42,7 +45,11 @@ The initial migration creates:
 
 Foreign keys are enabled for every connection. SQLite WAL and a busy timeout are
 enabled for file-backed databases. Schema creation is idempotent and versioned as
-`server/storage/migrations/001_initial.sql`.
+`server/storage/migrations/001_initial.sql` and
+`server/storage/migrations/002_phase2_coordination.sql`. Phase 2 adds persisted
+interface contracts and project decisions; notices continue using the existing
+notice table. Migration 003 adds project membership; migration 004 adds the
+transactional GitHub webhook delivery registry.
 
 ## Claim lifecycle
 
@@ -68,6 +75,42 @@ registration and protected-path configuration require an administrator.
 
 Claims are created atomically by the service with `BEGIN IMMEDIATE`; the same
 transaction also persists the claim paths, overlap notices, and ordered events.
+
+## Phase 2 MCP and coordination
+
+The MCP server binds one project and agent session at startup using a human bearer
+token and the existing `POST /agents/session` endpoint. Agent registration requires
+an explicit project membership. Project creators are members automatically; global
+administrators can provision human tokens, grant/revoke membership, and review the
+member list. Revoking membership makes the user's active claims stale. Tools do not
+accept caller-supplied project or agent identity. Subsequent requests go through the same
+authenticated REST routes, service validation, SQLite schema, and claim transaction
+as REST clients. The stdio process has no separate claim state.
+
+MCP calls can read the ledger/inbox, create and check claims, renew or release owned
+leases, declare interface contracts, record decisions, and generate a deterministic
+situational brief. Contracts create notices for other project agents with active
+claims. This is coordination signaling, not semantic dependency analysis; contract
+impact remains advisory until the later impact-analysis phase.
+
+## Phase 3 Git integration
+
+The Git adapter uses the Git CLI through argument arrays and parses NUL-delimited
+name/status records. It discovers the target repository independently from the
+AgentVCS server checkout and inspects staged, unstaged, untracked, and revision-range
+changes. The CLI verifier authenticates with the configured human token, registers
+the configured project/tool/label agent session, and reads claims and protected
+paths through the existing REST API. It does not accept a caller-supplied agent ID.
+Unclaimed edits warn by default; exclusive conflicts and unauthorized protected-path
+edits fail verification.
+
+Managed pre-commit hooks preserve and chain a pre-existing regular hook. They run
+staged-change verification and fail open only for ledger transport outages; CI
+verification fails closed. GitHub webhooks authenticate raw bodies with HMAC,
+validate event and repository context, and record delivery IDs/body digests and
+resulting state changes in the same SQLite transaction. Git branch reconciliation
+uses `merge-base` and `merge-tree --write-tree` for reports only; it never changes
+the worktree or performs a merge.
 
 ## Enforcement layers
 
