@@ -1,0 +1,21 @@
+{
+  "inputs": [
+    {
+      "id": "agentvcs-token",
+      "type": "promptString",
+      "description": "AgentVCS human bearer token (stored in VS Code secret input, not committed)",
+      "password": true
+    }
+  ],
+  "servers": {
+    "agentvcs": {
+      "type": "stdio",
+      "command": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "args": ["-m", "agentvcs_mcp.server"],
+      "env": {
+        "AGENTVCS_CONFIG": "${workspaceFolder}/.avcs/config.yml",
+        "AGENTVCS_TOKEN": "${input:agentvcs-token}"
+      }
+    }
+  }
+}

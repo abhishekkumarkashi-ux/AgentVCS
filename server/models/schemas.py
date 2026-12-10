@@ -540,3 +540,62 @@ class VerificationRecordRequest(BaseModel):
         if self.passed == (self.violation_count > 0):
             raise ValueError("passed must match whether the report contains violations")
         return self
+
+
+class HumanSummaryRead(BaseModel):
+    id: str
+    name: str
+    is_admin: bool
+    created_at: datetime
+    active_token_count: int = 0
+
+
+class TokenCreate(BaseModel):
+    label: str = Field(default="additional", min_length=1, max_length=120)
+
+
+class TokenRead(BaseModel):
+    id: str
+    human_id: str
+    label: str
+    token_prefix: str
+    created_by: str | None = None
+    created_at: datetime
+    revoked_at: datetime | None = None
+    revoked_by: str | None = None
+    revoke_reason: str | None = None
+
+
+class TokenProvisionedRead(TokenRead):
+    token: str
+
+
+class TokenRotateRequest(BaseModel):
+    label: str = Field(default="rotated", min_length=1, max_length=120)
+    reason: str = Field(default="rotated", min_length=1, max_length=300)
+
+
+class TokenRotateResult(BaseModel):
+    token_record: TokenRead
+    token: str
+    revoked_token_ids: list[str] = Field(default_factory=list)
+
+
+class TokenRevokeRequest(BaseModel):
+    reason: str = Field(default="revoked", min_length=1, max_length=300)
+    allow_current: bool = False
+
+
+class TokenRevokeResult(BaseModel):
+    token_record: TokenRead
+    already_revoked: bool = False
+
+
+class AuthAuditEventRead(BaseModel):
+    id: int
+    event_type: str
+    actor_human_id: str | None = None
+    target_human_id: str | None = None
+    token_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    ts: datetime

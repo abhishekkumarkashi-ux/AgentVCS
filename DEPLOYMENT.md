@@ -1,0 +1,104 @@
+# AgentVCS Deployment Guide
+
+## Requirements
+
+- **Python:** `>=3.12,<3.13` (verified locally on Python `3.12.10`).
+- **Git:** `2.38+` recommended (required for `git merge-tree --write-tree` merge forecasting and reconciliation).
+- **Docker / Compose (optional for containerized deployment):** Verified locally with Docker `29.10.1` and Docker Compose `v5.8.1`.
+
+## Database Path Selection
+
+AgentVCS resolves the SQLite database path in `server/config.py` in this exact order:
+
+1. Explicit CLI `--database` option (on `avcs init`, `avcs admin recover-token`, `avcs db ...`).
+2. `AGENTVCS_DATABASE_PATH` environment variable (resolved to an absolute path).
+3. `AGENTVCS_DATABASE_URL` environment variable (`sqlite:///...`, resolved to an absolute path).
+4. Default: `./agentvcs.db` in the current working directory.
+
+Inspect the effective path without creating a database or exposing secrets:
+
+```powershell
+avcs db info
+```
+
+If both `AGENTVCS_DATABASE_PATH` and `AGENTVCS_DATABASE_URL` are set to different targets, `avcs db info` flags `configuration_conflict: true` so you do not accidentally read or initialize a separate database.
+
+## Local Development Setup
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+
+$env:AGENTVCS_DATABASE_PATH = (Join-Path $PWD "agentvcs.db")
+avcs init --project-name my-project --human-name Administrator
+$env:AGENTVCS_TOKEN = "<one-time administrator token printed by avcs init>"
+$env:AGENTVCS_SERVER_URL = "http://127.0.0.1:8000"
+
+python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
+# In another shell with AGENTVCS_TOKEN and AGENTVCS_SERVER_URL set:
+avcs login
+```
+
+Optional environment variables:
+
+- `AGENTVCS_REPOSITORIES_ROOT`: Directory containing operator-managed project checkouts as direct children named `<project_id>`.
+- `AGENTVCS_GITHUB_WEBHOOK_SECRET`: High-entropy HMAC secret for `POST /webhooks/github`.
+- `AGENTVCS_LOG_LEVEL`: `INFO` (default), `WARNING`, `ERROR`, `DEBUG`.
+- `AGENTVCS_DISABLE_DOCS`: Set `true` in production to disable `/docs`, `/redoc`, and `/openapi.json`.
+- `AGENTVCS_MAX_SSE_CONNECTIONS`: Maximum concurrent `/stream` SSE clients (default `100`).
+
+## Docker Production Deployment
+
+The provided `Dockerfile` and `compose.yaml` run AgentVCS as non-root UID/GID `10001` (`agentvcs`) with:
+
+- Immutable root filesystem (`read_only: true`) and ephemeral `/tmp` `tmpfs`
+- `cap_drop: [ALL]` and `no-new-privileges:true`
+- Persistent named volume `agentvcs-data` mounted at `/data` (`AGENTVCS_DATABASE_PATH=/data/agentvcs.db`)
+- Loopback port binding (`127.0.0.1:8000:8000`) — place behind TLS / reverse proxy / Tailscale before remote exposure
+- Readiness-backed health check (`GET /readyz`) and graceful shutdown (`--timeout-graceful-shutdown 15`)
+
+### 1. Start the container
+
+```powershell
+docker compose up --build -d
+docker compose ps
+```
+
+### 2. Initialize the shared Docker database (one-time)
+
+Run `avcs init` **inside** the container so it initializes `/data/agentvcs.db` inside the persistent Docker volume rather than creating a separate `./agentvcs.db` on the host:
+
+```powershell
+docker compose exec agentvcs avcs init --project-name prod-project --human-name ProdAdmin
+docker compose exec agentvcs avcs db info
+```
+
+### 3. Connect host CLI and MCP clients
+
+Host operational CLI commands (`avcs login`, `avcs project`, `avcs claim`, `avcs token`, etc.) and `agentvcs_mcp.server` communicate over HTTP with `AGENTVCS_SERVER_URL` (`http://127.0.0.1:8000`) — they never open SQLite directly, so they automatically share the container's database:
+
+```powershell
+$env:AGENTVCS_SERVER_URL = "http://127.0.0.1:8000"
+$env:AGENTVCS_TOKEN = "<token>"
+avcs login
+```
+
+> **Warning:** Never run `docker compose down -v` in production; `-v` deletes the `agentvcs-data` volume. Use `docker compose stop`, `docker compose restart`, or `docker compose down` (without `-v`).
+
+## Monitoring & Health Inspection
+
+| Endpoint / Command | Auth | Purpose |
+|---|---|---|
+| `GET /healthz` | Public | Process liveness (`{"status":"ok"}`) |
+| `GET /readyz` | Public | SQLite connectivity & migration check (`200 ready` / `503 not_ready`) |
+| `GET /metrics` | Admin Bearer | Operational counters, latency stats, active claims/agents, SSE count, DB availability |
+| `avcs db info` | Local CLI | Effective DB path, conflict detection, WAL mode, applied migrations |
+| `avcs mcp doctor` | Local + Token | Validates MCP config, `/readyz`, `/auth/me`, and `/agents/session` |
+| `docker compose logs -f agentvcs` | Local Docker | Structured JSON logs with `correlation_id`, method, path, status, latency |
+
+## CI/CD Workflows
+
+- `.github/workflows/tests.yml`: Runs on `push` to `main` and `pull_request` with `contents: read` permission. Installs editable `.[dev]` on Python 3.12, runs `pip check`, `compileall`, template JSON/YAML checks, `node --check web/static/dashboard.js`, root pytest, `demo/sample_project` pytest, benchmark smoke test, and Docker Compose/image build + `/healthz` smoke test.
+- `.github/workflows/agentvcs-verify.yml`: Reusable PR verification workflow (`avcs verify --mode all`). Fork PRs do not receive repository secrets; `pull_request_target` is intentionally avoided.
+- `.github/workflows/release.yml`: Manual `workflow_dispatch` release-candidate build and artifact upload (`dist/` + `SHA256SUMS.txt` + Docker build). Does **not** automatically publish releases.

@@ -3,19 +3,121 @@
 import os
 from pathlib import Path
 import re
+import sqlite3
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+
+def _resolve_sqlite_url(database_url: str) -> str:
+    if not database_url.startswith("sqlite:///"):
+        raise ValueError("AgentVCS supports only sqlite:/// database URLs")
+    path = database_url[len("sqlite:///"):]
+    if not path:
+        raise ValueError("AGENTVCS_DATABASE_URL must include a SQLite database path")
+    if path == ":memory:":
+        return path
+    return str(Path(path).expanduser().resolve())
 
 
 def database_path() -> str:
     configured_path = os.environ.get("AGENTVCS_DATABASE_PATH")
     if configured_path:
-        return configured_path
+        if configured_path == ":memory:":
+            return configured_path
+        return str(Path(configured_path).expanduser().resolve())
     database_url = os.environ.get("AGENTVCS_DATABASE_URL", "sqlite:///./agentvcs.db")
-    if not database_url.startswith("sqlite:///"):
-        raise ValueError("Phase 1 supports only sqlite:/// database URLs")
-    path = database_url[len("sqlite:///"):]
-    if not path:
-        raise ValueError("AGENTVCS_DATABASE_URL must include a SQLite database path")
-    return str(Path(path))
+    return _resolve_sqlite_url(database_url)
+
+
+def sanitize_url(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
+    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
+def database_diagnostics(database_override: str | None = None) -> dict[str, Any]:
+    """Inspect the effective SQLite configuration without creating a DB or exposing secrets."""
+    path_env = os.environ.get("AGENTVCS_DATABASE_PATH")
+    url_env = os.environ.get("AGENTVCS_DATABASE_URL")
+    if database_override:
+        effective = (
+            ":memory:"
+            if database_override == ":memory:"
+            else str(Path(database_override).expanduser().resolve())
+        )
+        source = "cli_option"
+    elif path_env:
+        effective = ":memory:" if path_env == ":memory:" else str(Path(path_env).expanduser().resolve())
+        source = "AGENTVCS_DATABASE_PATH"
+    elif url_env:
+        effective = _resolve_sqlite_url(url_env)
+        source = "AGENTVCS_DATABASE_URL"
+    else:
+        effective = str(Path("./agentvcs.db").resolve())
+        source = "default"
+
+    conflict = False
+    conflict_detail: str | None = None
+    if not database_override and path_env and url_env:
+        resolved_path_env = ":memory:" if path_env == ":memory:" else str(Path(path_env).expanduser().resolve())
+        resolved_url_env = _resolve_sqlite_url(url_env)
+        if resolved_path_env != resolved_url_env:
+            conflict = True
+            conflict_detail = (
+                f"AGENTVCS_DATABASE_PATH ({resolved_path_env}) overrides "
+                f"AGENTVCS_DATABASE_URL ({resolved_url_env})"
+            )
+
+    exists = False
+    size_bytes: int | None = None
+    journal_mode: str | None = None
+    migrations: list[str] = []
+    if effective != ":memory:":
+        db_file = Path(effective)
+        exists = db_file.is_file()
+        if exists:
+            size_bytes = db_file.stat().st_size
+            try:
+                conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=5.0)
+                try:
+                    journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0])
+                    has_migrations = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+                    ).fetchone()
+                    if has_migrations:
+                        migrations = [
+                            row[0]
+                            for row in conn.execute(
+                                "SELECT version FROM schema_migrations ORDER BY version"
+                            ).fetchall()
+                        ]
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                journal_mode = "unavailable"
+
+    return {
+        "effective_database_path": effective,
+        "source": source,
+        "agentvcs_database_path_set": bool(path_env),
+        "agentvcs_database_url_set": bool(url_env),
+        "configuration_conflict": conflict,
+        "conflict_detail": conflict_detail,
+        "exists": exists,
+        "size_bytes": size_bytes,
+        "journal_mode": journal_mode,
+        "applied_migrations": migrations,
+        "server_url": sanitize_url(os.environ.get("AGENTVCS_SERVER_URL", "http://127.0.0.1:8000")),
+        "repositories_root_configured": bool(os.environ.get("AGENTVCS_REPOSITORIES_ROOT")),
+    }
 
 
 def server_host() -> str:

@@ -152,3 +152,24 @@
   replay work, and surface malformed or unsupported records as incomplete history.
 - Integration: Reuse the same service for REST, MCP, and the dashboard. Do not add a
   separate claim system, persistent event store, or unbounded forecast history.
+
+## Phase 7 production readiness, real MCP integration, and release engineering
+
+- Status: accepted
+- Token lifecycle: Migration `007_phase7_tokens_and_audit` adds `human_tokens` and
+  `auth_audit_events`, backfilling existing `humans.token_hash` values so existing
+  credentials remain valid. Bearer tokens retain 32-byte random entropy with SHA-256
+  hash lookup (`human_tokens.revoked_at IS NULL`) and an 8-character non-secret prefix.
+  Administrators manage additional tokens, atomic rotation, revocation, and audit logs.
+- Admin token recovery: Trusted local recovery (`avcs admin recover-token --confirm`)
+  operates directly on the SQLite database and refuses to create an empty database if
+  the file is absent; no unauthenticated HTTP reset route or default password exists.
+- Database consistency: `AGENTVCS_DATABASE_PATH` overrides `AGENTVCS_DATABASE_URL`,
+  resolved to an absolute path. `avcs db info` reports conflicts read-only without
+  creating a database or exposing secrets.
+- Observability & backups: `/readyz` checks SQLite connectivity and migrations;
+  admin-only `/metrics` exposes bounded operational counters; `X-Correlation-ID` and
+  JSON logs exclude tokens and payloads. Backups use SQLite's online `backup()` API
+  with integrity and foreign-key verification.
+- Container hardening: `compose.yaml` uses `read_only: true`, `cap_drop: [ALL]`,
+  `no-new-privileges:true`, `/tmp` `tmpfs`, UID/GID `10001`, and `/readyz` healthchecks.

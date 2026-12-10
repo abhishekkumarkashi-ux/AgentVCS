@@ -56,7 +56,7 @@ def load_config(
         "lease_seconds": "AGENTVCS_LEASE_SECONDS",
     }
     for field, variable in overrides.items():
-        if variable in env:
+        if env.get(variable):
             values[field] = env[variable]
     token = env.get("AGENTVCS_TOKEN")
     if not token:

@@ -7,25 +7,18 @@ multiple coding agents. The ledger holds intent; Git holds source code.
 
 ## Status
 
-Phase 1 implements project and agent registration, atomic path claims, leases,
-protected-path approval, the REST API, a REST-backed CLI, and an ordered event log.
-Phase 2 adds an authenticated MCP stdio adapter, coordination notices, interface
-change contracts, and project decisions. Phase 3 adds Git-aware verification,
-managed pre-commit hooks, GitHub Actions enforcement, signed GitHub webhooks, and
-branch reconciliation. Phase 4 adds bounded Python AST analysis, incremental
-dependency graphs, interface snapshots and impact notices, authenticated REST/SSE,
-and a live coordination dashboard. Phase 5 adds read-only merge forecasting,
-event-based reliability evidence, historical state replay, situational briefs, and
-dashboard coordination risks. Phase 6 adds a sample service, a scripted MCP
-integration demo, a local benchmark runner, and a container deployment starting
-point; hosted and Docker validation remain environment-dependent.
+Phases 1–7 are implemented (release candidate `0.1.0`):
+
+- **Phases 1–3:** Atomic claims/leases, protected paths, REST API, `avcs` CLI, ordered event log, authenticated MCP stdio server, Git ownership verification, pre-commit hooks, GitHub Actions enforcement, and signed webhooks.
+- **Phases 4–6:** Bounded Python AST analysis, incremental dependency graphs, contract impact notices, authenticated dashboard/SSE, read-only merge forecasting, reliability evidence, historical replay, situational briefs, sample project, scripted demo, and benchmark tools.
+- **Phase 7:** Multi-token administrative lifecycle (creation, rotation, revocation, audit log, and trusted local admin recovery), database consistency diagnostics (`avcs db info`), real Codex CLI MCP stdio verification, hardened CI/CD workflows, security headers/CSP, `/readyz` + `/metrics` + structured JSON logs + correlation IDs, online SQLite backup/restore (`avcs db backup`/`restore`), hardened Docker Compose deployment, and end-to-end acceptance tests.
+
+See the Phase 7 release documentation:
+[ARCHITECTURE.md](ARCHITECTURE.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [SECURITY.md](SECURITY.md) · [BACKUP_RESTORE.md](BACKUP_RESTORE.md) · [MCP_SETUP.md](MCP_SETUP.md) · [RELEASE_NOTES.md](RELEASE_NOTES.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 
 ## Requirements and installation
 
-Python 3.12 is required by the project brief. The Phase 5 implementation was tested
-with Python 3.12.10 in `.venv312`. SQLite is included with Python. Git 2.38 or newer is
-recommended for branch merge analysis; Git is required for Phase 3 verification and
-hook commands.
+Python `>=3.12,<3.13` is required (verified on Python `3.12.10`). SQLite is included with Python. Git `2.38` or newer is recommended for `git merge-tree --write-tree` merge analysis and required for Git verification/hooks.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -47,9 +40,12 @@ python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
 avcs login
 ```
 
-The server uses `AGENTVCS_DATABASE_URL` (default `sqlite:///./agentvcs.db`). If the
-server and bootstrap command run from different directories, set the same database
-URL for both. `avcs init --database <path>` can also select the initial database.
+The server resolves SQLite in order: `AGENTVCS_DATABASE_PATH` (used by Docker at
+`/data/agentvcs.db`), then `AGENTVCS_DATABASE_URL` (default `sqlite:///./agentvcs.db`),
+normalized to an absolute path. Run `avcs db info` to inspect the resolved path and
+detect conflicting environment settings without creating a database or exposing secrets.
+If the administrator token is lost, use the trusted local recovery command
+`avcs admin recover-token --confirm` against the configured SQLite database.
 
 For static analysis, configure a server-owned checkout root and place each project's
 checkout directly under its project ID (for example
@@ -102,22 +98,19 @@ upgrading an existing deployment.
 The MCP adapter uses the existing REST service and SQLite database; it does not
 maintain separate claim state. Configure `.avcs/config.yml` using
 [the template](templates/config.yml.tmpl), provide `AGENTVCS_TOKEN` privately in the
-MCP process environment, and run:
-
-```powershell
-python -m agentvcs_mcp.server
-```
+MCP process environment, and run `avcs mcp doctor` (or `python -m agentvcs_mcp.server --check`)
+before starting `python -m agentvcs_mcp.server`.
 
 The adapter exposes `get_ledger`, `claim`, `check`, `declare_interface_change`,
 `inbox`, `release`, `log_decision`, `get_brief`, `heartbeat`, `analyze_repository`,
 `get_dependencies`, `get_blast_radius`, `get_contract_changes`, `forecast_merge`,
 `get_agent_reliability`, `replay_events`, `get_situational_brief`, and
 `get_coordination_risks`. Project and agent identity are bound to the authenticated
-session at startup. See
-[MCP integration documentation](docs/mcp.md) for VS Code Copilot and Claude Code
-configuration examples, tool behavior, the two-agent scenario, and limitations.
-The MCP stdio integration is verified with the official SDK client; a real
-Claude Code or Copilot GUI connection is not verified in this environment.
+session at startup. See [MCP_SETUP.md](MCP_SETUP.md) and
+[templates/mcp/](templates/mcp) for Codex, Claude Code, and VS Code Copilot templates
+and verification scope (two real Codex CLI `0.176.0-alpha.10` stdio sessions verified
+end-to-end; Claude Code interactive LLM and VS Code Copilot GUI sessions remain
+externally unverified).
 
 ## Git enforcement
 
@@ -174,8 +167,16 @@ Interactive OpenAPI documentation is available at `/docs`.
 | Method | Endpoint | Purpose |
 |---|---|---|
 | `GET` | `/healthz` | Unauthenticated liveness check |
+| `GET` | `/readyz` | Unauthenticated SQLite readiness check |
+| `GET` | `/metrics` | Bounded operational metrics (administrator) |
 | `GET` | `/auth/me` | Validate the bearer token and identify its owner |
+| `GET` | `/auth/audit` | List token lifecycle audit events (administrator) |
 | `POST` | `/humans` | Create a non-admin human and return its token once (administrator) |
+| `GET` | `/humans` | List human accounts without exposing hashes (administrator) |
+| `GET` | `/humans/{id}/tokens` | List token metadata for a human (administrator) |
+| `POST` | `/humans/{id}/tokens` | Create an additional token for a human (administrator) |
+| `POST` | `/humans/{id}/tokens/rotate` | Rotate all active tokens for a human atomically (administrator) |
+| `POST` | `/tokens/{id}/revoke` | Revoke a specific token (administrator) |
 | `POST` | `/projects` | Register a project (administrator) |
 | `GET` | `/projects/{id}/members` | List project members (administrator) |
 | `PUT` | `/projects/{id}/members/{human_id}` | Grant project membership (administrator) |
@@ -214,10 +215,10 @@ Interactive OpenAPI documentation is available at `/docs`.
 | `POST` | `/intelligence/brief` | Generate a task-scoped coordination brief |
 | `GET` | `/intelligence/coordination-risks` | List active claim and dependency risks |
 
-All endpoints other than `/healthz` and `/webhooks/github` require
+All endpoints other than `/healthz`, `/readyz`, `/dashboard`, `/static/*`, and `/webhooks/github` require
 `Authorization: Bearer <token>`. The webhook endpoint requires a valid
 `X-Hub-Signature-256` HMAC instead. The initial administrator token is generated by
-`avcs init`; token hashes, not plaintext tokens, are stored in SQLite.
+`avcs init`; token hashes, not plaintext tokens, are stored in SQLite (`human_tokens`).
 
 ## Claim behavior
 
@@ -234,16 +235,18 @@ All endpoints other than `/healthz` and `/webhooks/github` require
   agents until approved.
 - Claims transition to `done` on release; heartbeat and release are owner-checked.
 
-## Database and tests
+## Database, backups, and tests
 
 SQLite runs in WAL mode with foreign keys enabled. Schema initialization and ordered migrations live in
-`server/storage/migrations/`. Claim checks, expiration sweeps, claim rows, notices,
+`server/storage/migrations/` (`001`–`007`). Claim checks, expiration sweeps, claim rows, notices,
 and corresponding events are committed together under `BEGIN IMMEDIATE`. Migration
-004 adds durable webhook delivery IDs and body digests for deduplication. Migration
-005 adds incremental Python analysis cache, dependency/contract snapshots, and
-notification deduplication records.
+004 adds durable webhook delivery IDs and body digests for deduplication; 005 adds
+incremental Python analysis cache and snapshots; 006 adds event versioning and intelligence
+tables; 007 adds `human_tokens` and `auth_audit_events`. Use `avcs db backup`,
+`avcs db verify-backup`, and `avcs db restore` for safe online SQLite backups (see
+[BACKUP_RESTORE.md](BACKUP_RESTORE.md)).
 
-Run the unit, API, CLI, and concurrency tests:
+Run the unit, API, CLI, concurrency, security, and acceptance tests:
 
 ```powershell
 python -m pytest
@@ -254,13 +257,13 @@ python -m pytest
 Install development dependencies, then run the temporary two-session MCP workflow
 with `python -m demo.run_demo`. It uses scripted clients, not autonomous LLM agents,
 and copies the sample project before making changes. Run
-`python -m demo.benchmark --iterations 500 --warmup 25` for a local authenticated
-REST/SQLite read benchmark. See the [Phase 6 runbook](docs/phase6-readiness.md) for
-measurement scope, deployment checklist, and unverified Docker/hosted checks.
+`python -m demo.benchmark --iterations 200 --warmup 20 --suite extended` for local
+latency, concurrency, replay, and analysis measurements.
 
-`docker compose up --build` is provided as a deployment starting point with a
-non-root container and persistent SQLite volume. Build and runtime behavior have not
-been verified in an environment without Docker.
+`docker compose up --build -d` runs a hardened non-root (`10001:10001`), read-only
+root container with `/readyz` health checks and a persistent `agentvcs-data` SQLite
+volume at `/data/agentvcs.db`. Initialize the container DB with
+`docker compose exec agentvcs avcs init`. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Current limitations
 
@@ -268,9 +271,11 @@ Static analysis is Python-only and cannot resolve runtime-generated imports,
 dynamic dispatch, or prove that a statically visible import executes. Repository
 checkouts are operator-managed under a configured server root; webhooks do not
 automatically clone or refresh them. Analysis is bounded to 5,000 Python files,
-1 MB per file, and 50 MB of source text per run. GitHub Actions cannot access
-repository secrets in ordinary fork pull-request workflows, and AgentVCS does not
-yet map GitHub actors to human identities automatically. Remote CI execution and
-real Claude Code/Copilot GUI connections require external verification. For a shared
-deployment, run the server against a persistent database volume and distribute
-human tokens securely.
+1 MB per file, and 50 MB of source text per run. AgentVCS is a single-process SQLite
+architecture and does not support horizontal scaling across shared network storage.
+GitHub Actions cannot access repository secrets in ordinary fork pull-request
+workflows, and AgentVCS does not map GitHub actors to human identities automatically.
+Hosted GitHub Actions execution, real GitHub webhook delivery, Claude Code interactive
+LLM sessions, VS Code Copilot GUI sessions, and third-party penetration testing remain
+external verification items. For shared deployments, place TLS and access control in
+front of the service, configure backups, and distribute human tokens securely.

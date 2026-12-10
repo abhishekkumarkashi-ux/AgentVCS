@@ -21,6 +21,7 @@ class LedgerClient:
         token: str | None = None,
         *,
         transport: httpx.BaseTransport | None = None,
+        client_tag: str = "cli",
     ) -> None:
         self.base_url = (base_url or os.environ.get("AGENTVCS_SERVER_URL", "http://127.0.0.1:8000")).rstrip("/")
         self.token = token or os.environ.get("AGENTVCS_TOKEN")
@@ -28,7 +29,10 @@ class LedgerClient:
             raise LedgerClientError("set AGENTVCS_TOKEN to the bearer token issued during avcs init")
         self._client = httpx.Client(
             base_url=self.base_url,
-            headers={"Authorization": f"Bearer {self.token}"},
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "X-AgentVCS-Client": client_tag,
+            },
             timeout=10.0,
             transport=transport,
         )

@@ -1,0 +1,16 @@
+# OpenAI Codex MCP configuration example (~/.codex/config.toml or .codex/config.toml).
+# Replace the Python path if your virtual environment lives elsewhere.
+# Supply AGENTVCS_TOKEN and optional overrides in your shell environment; never hardcode tokens here.
+
+[mcp_servers.agentvcs]
+command = "python"
+args = ["-m", "agentvcs_mcp.server"]
+env_vars = [
+  "AGENTVCS_TOKEN",
+  "AGENTVCS_CONFIG",
+  "AGENTVCS_SERVER_URL",
+  "AGENTVCS_PROJECT_ID",
+  "AGENTVCS_TOOL",
+  "AGENTVCS_AGENT_LABEL",
+]
+default_tools_approval_mode = "approve"

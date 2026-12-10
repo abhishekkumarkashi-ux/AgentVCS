@@ -11,21 +11,37 @@ import typer
 from cli.client import LedgerClient, LedgerClientError, LedgerUnavailableError
 from cli.git_config import GitConfigError, load_git_settings
 from cli.hooks import install_precommit, uninstall_precommit
-from server.config import database_path
+from agentvcs_mcp.server import diagnose_mcp
+from server.config import database_diagnostics, database_path
 from server.models.schemas import AgentCreate, ClaimCheck, ClaimCreate, ProjectCreate
 from server.services.core import AgentVCSError, CoreService
 from server.services.paths import normalize_path
 from server.integrations.git import GitError, GitRepository
+from server.storage.backup import (
+    create_sqlite_backup,
+    restore_sqlite_backup,
+    verify_sqlite_backup,
+)
 from server.storage.sqlite_repo import SQLiteRepository
 from cli.verification import verify_repository
 
 app = typer.Typer(help="Coordinate AI coding agents through the AgentVCS ledger.")
 agent_app = typer.Typer(help="Register and manage agent sessions.")
 project_app = typer.Typer(help="Register projects in the shared ledger.")
+human_app = typer.Typer(help="Create and list human accounts (administrator).")
+token_app = typer.Typer(help="Create, rotate, revoke, and audit human bearer tokens (administrator).")
+admin_app = typer.Typer(help="Trusted local administrative operations.")
+db_app = typer.Typer(help="Inspect, back up, and restore the SQLite database.")
+mcp_app = typer.Typer(help="Diagnose MCP server configuration and connectivity.")
 git_app = typer.Typer(help="Inspect and reconcile Git changes with the AgentVCS ledger.")
 hooks_app = typer.Typer(help="Install and remove AgentVCS Git hooks.")
 app.add_typer(agent_app, name="agent")
 app.add_typer(project_app, name="project")
+app.add_typer(human_app, name="human")
+app.add_typer(token_app, name="token")
+app.add_typer(admin_app, name="admin")
+app.add_typer(db_app, name="db")
+app.add_typer(mcp_app, name="mcp")
 app.add_typer(git_app, name="git")
 app.add_typer(hooks_app, name="hooks")
 
@@ -57,15 +73,16 @@ def _expand_paths(paths: list[str]) -> list[str]:
 def init_ledger(
     project_name: Annotated[str, typer.Option(help="Name of the initial project")] = "local-project",
     human_name: Annotated[str, typer.Option(help="Name of the initial administrator")] = "Administrator",
-    database: Annotated[str | None, typer.Option(help="SQLite path; defaults to AGENTVCS_DATABASE_URL")] = None,
+    database: Annotated[str | None, typer.Option(help="SQLite path; defaults to AGENTVCS_DATABASE_PATH/URL")] = None,
 ) -> None:
     """Create the local database, initial administrator, and first project."""
     try:
-        service = CoreService(SQLiteRepository(database or database_path()))
+        resolved_database = database or database_path()
+        service = CoreService(SQLiteRepository(resolved_database))
         human, token, project = service.initialize(project_name, human_name)
     except (AgentVCSError, sqlite3.Error, ValueError) as error:
         _fail(error)
-    typer.echo(f"Initialized AgentVCS database at {database or database_path()}")
+    typer.echo(f"Initialized AgentVCS database at {resolved_database}")
     typer.echo(f"Project ID: {project.id}")
     typer.echo(f"Administrator ID: {human['id']}")
     typer.echo(f"Administrator token (store securely; shown once): {token}")
@@ -445,6 +462,265 @@ def uninstall_hooks(
         if changed
         else "AgentVCS pre-commit hook is not installed"
     )
+
+
+@human_app.command("create")
+def create_human_cmd(
+    name: Annotated[str, typer.Option(help="Display name for the human account")],
+) -> None:
+    """Create a non-administrator human account and print its initial token once."""
+    try:
+        with _client() as client:
+            result = client.request("POST", "/humans", json={"name": name})
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(f"Human ID: {result['id']}")
+    typer.echo(f"Name: {result['name']}")
+    typer.echo(f"Bearer token (store securely; shown once): {result['token']}")
+
+
+@human_app.command("list")
+def list_humans_cmd() -> None:
+    """List registered human accounts without exposing token material."""
+    try:
+        with _client() as client:
+            result = client.request("GET", "/humans")
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@token_app.command("list")
+def list_tokens_cmd(
+    human_id: Annotated[str, typer.Option(help="Human ID whose token metadata to list")],
+) -> None:
+    """List token metadata (never plaintext tokens) for a human account."""
+    try:
+        with _client() as client:
+            result = client.request("GET", f"/humans/{human_id}/tokens")
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@token_app.command("create")
+def create_token_cmd(
+    human_id: Annotated[str, typer.Option(help="Human ID to issue an additional token for")],
+    label: Annotated[str, typer.Option(help="Descriptive label for this token")] = "additional",
+) -> None:
+    """Issue an additional active bearer token for a human and print it once."""
+    try:
+        with _client() as client:
+            result = client.request(
+                "POST",
+                f"/humans/{human_id}/tokens",
+                json={"label": label},
+            )
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(f"Token ID: {result['id']}")
+    typer.echo(f"Human ID: {result['human_id']}")
+    typer.echo(f"Label: {result['label']}")
+    typer.echo(f"Bearer token (store securely; shown once): {result['token']}")
+
+
+@token_app.command("rotate")
+def rotate_token_cmd(
+    human_id: Annotated[str, typer.Option(help="Human ID whose active tokens will be rotated")],
+    label: Annotated[str, typer.Option(help="Label for the replacement token")] = "rotated",
+    reason: Annotated[str, typer.Option(help="Audit reason for rotation")] = "rotated",
+) -> None:
+    """Atomically revoke all active tokens for a human and issue one replacement token."""
+    try:
+        with _client() as client:
+            result = client.request(
+                "POST",
+                f"/humans/{human_id}/tokens/rotate",
+                json={"label": label, "reason": reason},
+            )
+    except LedgerClientError as error:
+        _fail(error)
+    record = result["token_record"]
+    typer.echo(f"Token ID: {record['id']}")
+    typer.echo(f"Revoked token IDs: {', '.join(result['revoked_token_ids']) or 'none'}")
+    typer.echo(f"Replacement token (store securely; shown once): {result['token']}")
+
+
+@token_app.command("revoke")
+def revoke_token_cmd(
+    token_id: Annotated[str, typer.Argument(help="Token ID to revoke")],
+    reason: Annotated[str, typer.Option(help="Audit reason for revocation")] = "revoked",
+    allow_current: Annotated[
+        bool,
+        typer.Option("--allow-current", help="Allow revoking the token used for this request"),
+    ] = False,
+) -> None:
+    """Revoke a compromised or unused human bearer token."""
+    try:
+        with _client() as client:
+            result = client.request(
+                "POST",
+                f"/tokens/{token_id}/revoke",
+                json={"reason": reason, "allow_current": allow_current},
+            )
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@token_app.command("audit")
+def token_audit_cmd(
+    limit: Annotated[int, typer.Option(min=1, max=500)] = 100,
+) -> None:
+    """Show recorded authentication and token lifecycle audit events."""
+    try:
+        with _client() as client:
+            result = client.request("GET", "/auth/audit", params={"limit": limit})
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@admin_app.command("recover-token")
+def recover_admin_token_cmd(
+    human_id: Annotated[
+        str | None,
+        typer.Option(help="Administrator human ID (optional if only one administrator exists)"),
+    ] = None,
+    database: Annotated[
+        str | None,
+        typer.Option(help="SQLite database path; defaults to AGENTVCS_DATABASE_PATH/URL"),
+    ] = None,
+    label: Annotated[str, typer.Option(help="Label for the recovered token")] = "recovery",
+    keep_existing: Annotated[
+        bool,
+        typer.Option("--keep-existing", help="Keep prior tokens active instead of revoking them"),
+    ] = False,
+    confirm: Annotated[
+        bool,
+        typer.Option("--confirm", help="Confirm local administrator token recovery without prompt"),
+    ] = False,
+) -> None:
+    """Trusted local recovery: issue a new administrator token directly against SQLite."""
+    target_database = database or database_path()
+    if target_database != ":memory:" and not Path(target_database).expanduser().exists():
+        _fail(
+            ValueError(
+                f"database does not exist at {target_database}; "
+                "refusing to create an empty database during recovery"
+            )
+        )
+    if not confirm:
+        typer.confirm(
+            f"Issue a new administrator token in {target_database}?",
+            abort=True,
+        )
+    try:
+        service = CoreService(SQLiteRepository(target_database))
+        admin, token_record, token, revoked_ids = service.recover_admin_token(
+            human_id=human_id,
+            label=label,
+            revoke_existing=not keep_existing,
+        )
+    except (AgentVCSError, sqlite3.Error, ValueError) as error:
+        _fail(error)
+    typer.echo(f"Recovered administrator: {admin['name']} ({admin['id']})")
+    typer.echo(f"Token ID: {token_record['id']}")
+    typer.echo(f"Revoked token IDs: {', '.join(revoked_ids) or 'none'}")
+    typer.echo(f"Administrator token (store securely; shown once): {token}")
+
+
+@db_app.command("info")
+def db_info_cmd(
+    database: Annotated[
+        str | None,
+        typer.Option(help="Optional SQLite database path override to inspect"),
+    ] = None,
+) -> None:
+    """Report the resolved database location and schema state without exposing secrets."""
+    try:
+        info = database_diagnostics(database)
+    except ValueError as error:
+        _fail(error)
+    typer.echo(json.dumps(info, indent=2))
+
+
+@db_app.command("backup")
+def db_backup_cmd(
+    output: Annotated[
+        Path | None,
+        typer.Option(help="Backup file or directory path; defaults to <db-dir>/backups/agentvcs-backup-<utc>.db"),
+    ] = None,
+    database: Annotated[
+        str | None,
+        typer.Option(help="Source SQLite database path; defaults to AGENTVCS_DATABASE_PATH/URL"),
+    ] = None,
+) -> None:
+    """Create and verify a consistent SQLite online backup."""
+    try:
+        source = database or database_path()
+        report = create_sqlite_backup(source, output)
+    except (FileExistsError, FileNotFoundError, sqlite3.Error, ValueError, OSError) as error:
+        _fail(error)
+    typer.echo(json.dumps(report, indent=2))
+
+
+@db_app.command("verify-backup")
+def db_verify_backup_cmd(
+    backup_path: Annotated[Path, typer.Argument(help="Path to a SQLite backup file")],
+) -> None:
+    """Verify integrity, foreign keys, and schema migrations of a backup file."""
+    try:
+        report = verify_sqlite_backup(backup_path)
+    except (FileNotFoundError, sqlite3.Error, ValueError) as error:
+        _fail(error)
+    typer.echo(json.dumps(report, indent=2))
+
+
+@db_app.command("restore")
+def db_restore_cmd(
+    backup_path: Annotated[Path, typer.Argument(help="Verified SQLite backup file to restore")],
+    database: Annotated[
+        str | None,
+        typer.Option(help="Target SQLite database path; defaults to AGENTVCS_DATABASE_PATH/URL"),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Allow replacing an existing target database file"),
+    ] = False,
+    confirm: Annotated[
+        bool,
+        typer.Option("--confirm", help="Confirm restore operation without interactive prompt"),
+    ] = False,
+) -> None:
+    """Restore a verified SQLite backup into a target database path."""
+    target = database or database_path()
+    if Path(target).expanduser().exists() and not force:
+        _fail(
+            FileExistsError(
+                f"target database already exists at {target}; pass --force to replace it"
+            )
+        )
+    if not confirm:
+        typer.confirm(
+            f"Restore backup {backup_path} to {target}?",
+            abort=True,
+        )
+    try:
+        report = restore_sqlite_backup(backup_path, target, force=force)
+    except (FileExistsError, FileNotFoundError, sqlite3.Error, ValueError, OSError) as error:
+        _fail(error)
+    typer.echo(json.dumps(report, indent=2))
+
+
+@mcp_app.command("doctor")
+def mcp_doctor_cmd() -> None:
+    """Validate MCP configuration, server readiness, authentication, and agent binding."""
+    try:
+        report = diagnose_mcp()
+    except (LedgerClientError, ValueError) as error:
+        _fail(error, code=2)
+    typer.echo(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,55 @@
+name: Release Candidate Verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release candidate tag or version label to verify
+        required: false
+        default: "0.1.0-rc1"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package-and-verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install build and test tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" build
+          python -m pip check
+      - name: Compile and validate assets
+        run: |
+          python -m compileall -q server cli agentvcs_mcp web action demo tests
+          node --check web/static/dashboard.js
+          docker compose config -q
+      - name: Run full test suite
+        run: |
+          python -m pytest -o addopts="" -q
+          python -m pytest -q demo/sample_project/tests
+      - name: Build distribution archives
+        run: |
+          python -m build
+          sha256sum dist/* > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+      - name: Build Docker image
+        run: docker build -t "agentvcs:${{ inputs.release_tag }}" .
+      - name: Upload release candidate artifacts (no automatic publish)
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentvcs-rc-artifacts
+          path: dist/
+          retention-days: 14

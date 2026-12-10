@@ -87,6 +87,9 @@ class CoreService:
 
     def initialize(self, project_name: str, human_name: str) -> tuple[dict[str, Any], str, ProjectRead]:
         token = secrets.token_urlsafe(32)
+        token_id = new_id("tok")
+        token_hash = self.hash_token(token)
+        token_prefix = self._token_prefix(token)
         human_id = new_id("h")
         project_id = new_id("p")
         now = timestamp(self.clock())
@@ -99,7 +102,13 @@ class CoreService:
                 connection.execute(
                     """INSERT INTO humans (id, name, token_hash, is_admin, created_at)
                        VALUES (?, ?, ?, 1, ?)""",
-                    (human_id, human_name, self.hash_token(token), now),
+                    (human_id, human_name, token_hash, now),
+                )
+                connection.execute(
+                    """INSERT INTO human_tokens (
+                           id, human_id, label, token_hash, token_prefix, created_by, created_at
+                       ) VALUES (?, ?, 'initial', ?, ?, ?, ?)""",
+                    (token_id, human_id, token_hash, token_prefix, human_id, now),
                 )
                 connection.execute(
                     """INSERT INTO projects (id, name, repo_url, default_branch, created_at)
@@ -110,6 +119,15 @@ class CoreService:
                     """INSERT INTO project_members (project_id, human_id, granted_by, granted_at)
                        VALUES (?, ?, ?, ?)""",
                     (project_id, human_id, human_id, now),
+                )
+                self._append_auth_audit(
+                    connection,
+                    "token.created",
+                    human_id,
+                    human_id,
+                    token_id,
+                    {"label": "initial", "initial_admin": True},
+                    now,
                 )
                 self._append_event(
                     connection,
@@ -132,15 +150,48 @@ class CoreService:
         )
         return human, token, project
 
-    def create_human(self, name: str, *, is_admin: bool = False) -> tuple[dict[str, Any], str]:
+    def create_human(
+        self,
+        name: str,
+        *,
+        is_admin: bool = False,
+        created_by: str | None = None,
+    ) -> tuple[dict[str, Any], str]:
         token = secrets.token_urlsafe(32)
+        token_id = new_id("tok")
+        token_hash = self.hash_token(token)
+        token_prefix = self._token_prefix(token)
         human_id = new_id("h")
         created_at = timestamp(self.clock())
         try:
             with self.repository.transaction(immediate=True) as connection:
                 connection.execute(
                     "INSERT INTO humans (id, name, token_hash, is_admin, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (human_id, name, self.hash_token(token), int(is_admin), created_at),
+                    (human_id, name, token_hash, int(is_admin), created_at),
+                )
+                connection.execute(
+                    """INSERT INTO human_tokens (
+                           id, human_id, label, token_hash, token_prefix, created_by, created_at
+                       ) VALUES (?, ?, 'initial', ?, ?, ?, ?)""",
+                    (token_id, human_id, token_hash, token_prefix, created_by or human_id, created_at),
+                )
+                self._append_auth_audit(
+                    connection,
+                    "human.created",
+                    created_by,
+                    human_id,
+                    token_id,
+                    {"is_admin": bool(is_admin)},
+                    created_at,
+                )
+                self._append_auth_audit(
+                    connection,
+                    "token.created",
+                    created_by,
+                    human_id,
+                    token_id,
+                    {"label": "initial"},
+                    created_at,
                 )
         except sqlite3.IntegrityError as exc:
             raise DuplicateError("human could not be created due to a duplicate record") from exc
@@ -150,13 +201,342 @@ class CoreService:
     def hash_token(token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _token_prefix(token: str) -> str:
+        return token[:8] if len(token) >= 8 else token
+
     def authenticate(self, token: str) -> dict[str, Any] | None:
+        token_hash = self.hash_token(token)
         with self.repository.read() as connection:
             row = connection.execute(
-                "SELECT id, name, is_admin FROM humans WHERE token_hash = ?",
-                (self.hash_token(token),),
+                """SELECT h.id, h.name, h.is_admin, ht.id AS token_id
+                   FROM human_tokens ht
+                   JOIN humans h ON h.id = ht.human_id
+                   WHERE ht.token_hash = ? AND ht.revoked_at IS NULL""",
+                (token_hash,),
             ).fetchone()
         return dict(row) if row else None
+
+    def list_humans(self, requester_id: str) -> list[dict[str, Any]]:
+        with self.repository.read() as connection:
+            self._require_admin(connection, requester_id)
+            rows = connection.execute(
+                """SELECT h.id, h.name, h.is_admin, h.created_at,
+                          COUNT(CASE WHEN ht.revoked_at IS NULL THEN 1 END) AS active_token_count
+                   FROM humans h
+                   LEFT JOIN human_tokens ht ON ht.human_id = h.id
+                   GROUP BY h.id, h.name, h.is_admin, h.created_at
+                   ORDER BY h.created_at, h.id"""
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "is_admin": bool(row["is_admin"]),
+                "created_at": row["created_at"],
+                "active_token_count": int(row["active_token_count"]),
+            }
+            for row in rows
+        ]
+
+    def list_human_tokens(self, target_human_id: str, requester_id: str) -> list[dict[str, Any]]:
+        with self.repository.read() as connection:
+            self._require_admin(connection, requester_id)
+            self._require_human(connection, target_human_id)
+            rows = connection.execute(
+                """SELECT id, human_id, label, token_prefix, created_by, created_at,
+                          revoked_at, revoked_by, revoke_reason
+                   FROM human_tokens
+                   WHERE human_id = ?
+                   ORDER BY created_at DESC, id DESC""",
+                (target_human_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_human_token(
+        self,
+        target_human_id: str,
+        label: str,
+        actor_human_id: str,
+    ) -> tuple[dict[str, Any], str]:
+        token = secrets.token_urlsafe(32)
+        token_id = new_id("tok")
+        token_hash = self.hash_token(token)
+        token_prefix = self._token_prefix(token)
+        now_text = timestamp(self.clock())
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_admin(connection, actor_human_id)
+            self._require_human(connection, target_human_id)
+            connection.execute(
+                """INSERT INTO human_tokens (
+                       id, human_id, label, token_hash, token_prefix, created_by, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (token_id, target_human_id, label, token_hash, token_prefix, actor_human_id, now_text),
+            )
+            self._append_auth_audit(
+                connection,
+                "token.created",
+                actor_human_id,
+                target_human_id,
+                token_id,
+                {"label": label},
+                now_text,
+            )
+            row = connection.execute(
+                """SELECT id, human_id, label, token_prefix, created_by, created_at,
+                          revoked_at, revoked_by, revoke_reason
+                   FROM human_tokens WHERE id = ?""",
+                (token_id,),
+            ).fetchone()
+        return dict(row), token
+
+    def rotate_human_token(
+        self,
+        target_human_id: str,
+        label: str,
+        actor_human_id: str,
+        *,
+        reason: str = "rotated",
+    ) -> tuple[dict[str, Any], str, list[str]]:
+        token = secrets.token_urlsafe(32)
+        token_id = new_id("tok")
+        token_hash = self.hash_token(token)
+        token_prefix = self._token_prefix(token)
+        now_text = timestamp(self.clock())
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_admin(connection, actor_human_id)
+            self._require_human(connection, target_human_id)
+            active_rows = connection.execute(
+                """SELECT id FROM human_tokens
+                   WHERE human_id = ? AND revoked_at IS NULL
+                   ORDER BY created_at, id""",
+                (target_human_id,),
+            ).fetchall()
+            revoked_ids = [row["id"] for row in active_rows]
+            for old_id in revoked_ids:
+                connection.execute(
+                    """UPDATE human_tokens
+                       SET revoked_at = ?, revoked_by = ?, revoke_reason = ?
+                       WHERE id = ?""",
+                    (now_text, actor_human_id, reason, old_id),
+                )
+                self._append_auth_audit(
+                    connection,
+                    "token.revoked",
+                    actor_human_id,
+                    target_human_id,
+                    old_id,
+                    {"reason": reason, "replaced_by": token_id},
+                    now_text,
+                )
+            connection.execute(
+                """INSERT INTO human_tokens (
+                       id, human_id, label, token_hash, token_prefix, created_by, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (token_id, target_human_id, label, token_hash, token_prefix, actor_human_id, now_text),
+            )
+            connection.execute(
+                "UPDATE humans SET token_hash = ? WHERE id = ?",
+                (token_hash, target_human_id),
+            )
+            self._append_auth_audit(
+                connection,
+                "token.rotated",
+                actor_human_id,
+                target_human_id,
+                token_id,
+                {"label": label, "reason": reason, "revoked_token_ids": revoked_ids},
+                now_text,
+            )
+            row = connection.execute(
+                """SELECT id, human_id, label, token_prefix, created_by, created_at,
+                          revoked_at, revoked_by, revoke_reason
+                   FROM human_tokens WHERE id = ?""",
+                (token_id,),
+            ).fetchone()
+        return dict(row), token, revoked_ids
+
+    def revoke_token(
+        self,
+        token_id: str,
+        actor_human_id: str,
+        *,
+        reason: str = "revoked",
+        current_token_id: str | None = None,
+        allow_current: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
+        now_text = timestamp(self.clock())
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_admin(connection, actor_human_id)
+            row = connection.execute(
+                """SELECT id, human_id, label, token_hash, token_prefix, created_by, created_at,
+                          revoked_at, revoked_by, revoke_reason
+                   FROM human_tokens WHERE id = ?""",
+                (token_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"token {token_id!r} does not exist")
+            if row["revoked_at"] is not None:
+                record = dict(row)
+                record.pop("token_hash", None)
+                return record, True
+            if current_token_id is not None and token_id == current_token_id and not allow_current:
+                raise ConflictError(
+                    "cannot revoke the bearer token currently authenticating this request; "
+                    "rotate the token or pass allow_current=true"
+                )
+            connection.execute(
+                """UPDATE human_tokens
+                   SET revoked_at = ?, revoked_by = ?, revoke_reason = ?
+                   WHERE id = ?""",
+                (now_text, actor_human_id, reason, token_id),
+            )
+            replacement = connection.execute(
+                """SELECT token_hash FROM human_tokens
+                   WHERE human_id = ? AND revoked_at IS NULL
+                   ORDER BY created_at DESC, id DESC LIMIT 1""",
+                (row["human_id"],),
+            ).fetchone()
+            connection.execute(
+                "UPDATE humans SET token_hash = ? WHERE id = ? AND token_hash = ?",
+                (
+                    replacement["token_hash"] if replacement else f"revoked:{token_id}",
+                    row["human_id"],
+                    row["token_hash"],
+                ),
+            )
+            self._append_auth_audit(
+                connection,
+                "token.revoked",
+                actor_human_id,
+                row["human_id"],
+                token_id,
+                {"reason": reason},
+                now_text,
+            )
+            updated = connection.execute(
+                """SELECT id, human_id, label, token_prefix, created_by, created_at,
+                          revoked_at, revoked_by, revoke_reason
+                   FROM human_tokens WHERE id = ?""",
+                (token_id,),
+            ).fetchone()
+        return dict(updated), False
+
+    def recover_admin_token(
+        self,
+        *,
+        human_id: str | None = None,
+        label: str = "recovery",
+        revoke_existing: bool = True,
+    ) -> tuple[dict[str, Any], dict[str, Any], str, list[str]]:
+        """Trusted local administrator recovery; never expose on an unauthenticated HTTP route."""
+        token = secrets.token_urlsafe(32)
+        token_id = new_id("tok")
+        token_hash = self.hash_token(token)
+        token_prefix = self._token_prefix(token)
+        now_text = timestamp(self.clock())
+        with self.repository.transaction(immediate=True) as connection:
+            if human_id is not None:
+                admin = connection.execute(
+                    "SELECT id, name, is_admin FROM humans WHERE id = ?",
+                    (human_id,),
+                ).fetchone()
+                if admin is None:
+                    raise NotFoundError(f"human {human_id!r} does not exist")
+                if not admin["is_admin"]:
+                    raise ForbiddenError(f"human {human_id!r} is not an administrator")
+            else:
+                admins = connection.execute(
+                    "SELECT id, name, is_admin FROM humans WHERE is_admin = 1 ORDER BY created_at, id"
+                ).fetchall()
+                if not admins:
+                    raise NotFoundError("no administrator account exists; run avcs init first")
+                if len(admins) > 1:
+                    raise ConflictError(
+                        "multiple administrator accounts exist; specify --human-id to select one"
+                    )
+                admin = admins[0]
+            target_id = admin["id"]
+            revoked_ids: list[str] = []
+            if revoke_existing:
+                active_rows = connection.execute(
+                    """SELECT id FROM human_tokens
+                       WHERE human_id = ? AND revoked_at IS NULL
+                       ORDER BY created_at, id""",
+                    (target_id,),
+                ).fetchall()
+                revoked_ids = [row["id"] for row in active_rows]
+                for old_id in revoked_ids:
+                    connection.execute(
+                        """UPDATE human_tokens
+                           SET revoked_at = ?, revoked_by = ?, revoke_reason = 'admin_recovery'
+                           WHERE id = ?""",
+                        (now_text, target_id, old_id),
+                    )
+                    self._append_auth_audit(
+                        connection,
+                        "token.revoked",
+                        target_id,
+                        target_id,
+                        old_id,
+                        {"reason": "admin_recovery", "replaced_by": token_id},
+                        now_text,
+                    )
+            connection.execute(
+                """INSERT INTO human_tokens (
+                       id, human_id, label, token_hash, token_prefix, created_by, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (token_id, target_id, label, token_hash, token_prefix, target_id, now_text),
+            )
+            connection.execute(
+                "UPDATE humans SET token_hash = ? WHERE id = ?",
+                (token_hash, target_id),
+            )
+            self._append_auth_audit(
+                connection,
+                "admin.token_recovered",
+                target_id,
+                target_id,
+                token_id,
+                {"label": label, "revoked_token_ids": revoked_ids},
+                now_text,
+            )
+            token_row = connection.execute(
+                """SELECT id, human_id, label, token_prefix, created_by, created_at,
+                          revoked_at, revoked_by, revoke_reason
+                   FROM human_tokens WHERE id = ?""",
+                (token_id,),
+            ).fetchone()
+        return (
+            {"id": admin["id"], "name": admin["name"], "is_admin": bool(admin["is_admin"])},
+            dict(token_row),
+            token,
+            revoked_ids,
+        )
+
+    def list_auth_audit_events(self, requester_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 500:
+            raise ValueError("audit limit must be between 1 and 500")
+        with self.repository.read() as connection:
+            self._require_admin(connection, requester_id)
+            rows = connection.execute(
+                """SELECT id, event_type, actor_human_id, target_human_id, token_id, metadata_json, ts
+                   FROM auth_audit_events
+                   ORDER BY id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "event_type": row["event_type"],
+                "actor_human_id": row["actor_human_id"],
+                "target_human_id": row["target_human_id"],
+                "token_id": row["token_id"],
+                "metadata": json.loads(row["metadata_json"]),
+                "ts": row["ts"],
+            }
+            for row in rows
+        ]
 
     def create_project(self, request: ProjectCreate, creator_human_id: str) -> ProjectRead:
         project_id = new_id("p")
@@ -1572,6 +1952,35 @@ class CoreService:
             raise NotFoundError("human does not exist")
         if not row["is_admin"]:
             raise ForbiddenError("project administrator privileges are required")
+
+    def _require_human(self, connection: Transaction, human_id: str) -> None:
+        if connection.execute("SELECT 1 FROM humans WHERE id = ?", (human_id,)).fetchone() is None:
+            raise NotFoundError(f"human {human_id!r} does not exist")
+
+    @staticmethod
+    def _append_auth_audit(
+        connection: Transaction,
+        event_type: str,
+        actor_human_id: str | None,
+        target_human_id: str | None,
+        token_id: str | None,
+        metadata: dict[str, Any],
+        event_time: str,
+    ) -> int:
+        cursor = connection.execute(
+            """INSERT INTO auth_audit_events (
+                   event_type, actor_human_id, target_human_id, token_id, metadata_json, ts
+               ) VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                event_type,
+                actor_human_id,
+                target_human_id,
+                token_id,
+                json.dumps(metadata, sort_keys=True),
+                event_time,
+            ),
+        )
+        return int(cursor.lastrowid)
 
     @staticmethod
     def _append_event(

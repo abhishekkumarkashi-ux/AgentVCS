@@ -2,10 +2,14 @@ name: Tests
 
 on:
   push:
+    branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  pytest:
+  verify:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -15,11 +19,47 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest -o addopts="" -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install editable package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+          python -m pip check
+      - name: Compile Python modules and validate configs
+        run: |
+          python -m compileall -q server cli agentvcs_mcp web action demo tests
+          python -c "import json, pathlib, yaml; [json.loads(p.read_text(encoding='utf-8')) for p in pathlib.Path('templates/mcp').glob('*.json')]; yaml.safe_load(pathlib.Path('templates/config.yml.tmpl').read_text(encoding='utf-8')); import server.main, cli.main, agentvcs_mcp.server"
+      - name: Validate dashboard JavaScript syntax
+        run: node --check web/static/dashboard.js
+      - name: Run full test suite
+        run: python -m pytest -o addopts="" -q
       - name: Test sample application
         run: python -m pytest -q
         working-directory: demo/sample_project
       - name: Benchmark smoke test
         run: python -m demo.benchmark --iterations 20 --warmup 2
+
+  docker:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose configuration
+        run: docker compose config -q
+      - name: Build Docker image
+        run: docker build -t agentvcs:ci .
+      - name: Smoke test container startup and health
+        run: |
+          docker run -d --name agentvcs-ci -p 127.0.0.1:8000:8000 agentvcs:ci
+          trap 'docker rm -f agentvcs-ci >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/healthz; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs agentvcs-ci
+          exit 1

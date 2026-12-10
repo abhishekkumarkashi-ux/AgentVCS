@@ -3,19 +3,28 @@ services:
     build:
       context: .
     init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     environment:
       AGENTVCS_DATABASE_PATH: /data/agentvcs.db
+      AGENTVCS_LOG_LEVEL: ${AGENTVCS_LOG_LEVEL:-INFO}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - agentvcs-data:/data
     restart: unless-stopped
+    stop_grace_period: 15s
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"
       interval: 30s
       timeout: 3s
       retries: 3

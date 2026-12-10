@@ -10,7 +10,8 @@ RUN apt-get update \
     && groupadd --system --gid 10001 agentvcs \
     && useradd --system --uid 10001 --gid agentvcs --home-dir /app agentvcs \
     && mkdir -p /app /data \
-    && chown -R agentvcs:agentvcs /app /data
+    && chown -R agentvcs:agentvcs /app /data \
+    && chmod 700 /data
 
 WORKDIR /app
 COPY --chown=agentvcs:agentvcs . .
@@ -21,6 +22,6 @@ EXPOSE 8000
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"
 
-CMD ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "15"]

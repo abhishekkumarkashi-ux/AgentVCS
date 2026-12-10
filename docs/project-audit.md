@@ -230,3 +230,216 @@ the final integration gate.
   ahead of `origin/main`.
 - This review was not a third-party security assessment, dependency audit, external
   integration test, load test, or production deployment review.
+
+## Phase 7 production-readiness audit - initial pre-implementation report
+
+**Audit date:** 2026-12-11
+**Audited snapshot:** Local `main` at `bd2f732` (`Complete Phase 6 demo and deployment
+readiness`); the worktree was clean at the start of this audit.
+**Scope:** Repository structure, project brief, Phase 1-6 documentation, package
+metadata, SQLite migrations and initialization, authentication, Docker and Compose,
+MCP configuration, GitHub Actions, Git state, full tests, compilation, Docker build,
+startup, health, and isolated restart/persistence behavior.
+
+### Verification results
+
+- The repository is clean on `main` and synchronized with `origin/main`.
+- Python 3.12.10 is available in `.venv312`.
+- The complete root test suite passes: **89 passed**, with one existing Starlette
+  test-client deprecation warning.
+- Python source, test, CLI, MCP, demo, and action modules compile successfully.
+- Docker 29.10.1 and Docker Compose 5.8.1 are available and the Docker daemon is
+  running.
+- `docker compose config` resolves one loopback-bound API service, one persistent
+  named volume, and a non-root UID/GID 10001 container.
+- `docker compose up --build -d` successfully built the image and started the
+  container.
+- The Compose container reached Docker **healthy** status and
+  `GET /healthz` returned `{"status":"ok"}`.
+- An isolated Docker volume test initialized one administrator and two projects,
+  stopped and restarted the container, and retrieved both projects through the
+  authenticated `/projects/{project_id}/members` API after restart. The test
+  container and isolated named volume were removed afterward.
+- Docker logs show normal FastAPI startup and health requests.
+- GitHub Actions, external MCP host/UI sessions, real GitHub webhook delivery, and
+  real hosted Docker deployment cannot yet be claimed because this audit inspected
+  local configuration only.
+
+### Authentication and token lifecycle
+
+**Critical gap: P7-A01 - No administrative token rotation or revocation lifecycle**
+
+The current schema stores one `token_hash` per human, and `avcs init` plus
+`POST /humans` generate random high-entropy bearer tokens. The plaintext token is
+returned once and is not persisted in application data. However, there is no API or
+CLI operation to rotate a human token, revoke a compromised token, or list/reconcile
+token records. Revoking a project member also does not remove its bearer credential.
+There is no recovery operation for a lost original administrator token beyond
+replacing or editing the database manually.
+
+Required implementation:
+
+- Add explicit token lifecycle records or an atomically replaceable current credential
+  for each human.
+- Implement administrator-only rotation and revocation.
+- Record token-created/revoked events without persisting plaintext tokens.
+- Add a trusted local recovery command for the initial/lost administrator credential.
+- Keep recovery outside unauthenticated HTTP routes and protect it from accidental use.
+
+**Medium gap: P7-A02 - Token fingerprint uses unsalted SHA-256**
+
+Bearer tokens have 32-byte `secrets.token_urlsafe` entropy, so SHA-256 lookup is not
+vulnerable to ordinary low-entropy password guessing. It remains preferable to use a
+purpose-built password-hash function or keyed credential table for future
+compatibility and revocation metadata. Existing behavior must remain compatible
+during migration.
+
+### Database and Docker consistency
+
+**High gap: P7-D01 - Host and container database selection is not diagnosed**
+
+`AGENTVCS_DATABASE_PATH` takes precedence over `AGENTVCS_DATABASE_URL`.
+The Compose service consistently sets `/data/agentvcs.db`, while host tools use
+the URL-based default `sqlite:///./agentvcs.db` unless environment variables are
+aligned. No diagnostic command reports the effective database path or whether
+host/container configuration is shared. A mismatch can silently create separate
+ledger databases.
+
+Required implementation:
+
+- Add an effective database-location diagnostic command.
+- Reject or clearly report conflicting host/container configuration.
+- Document one canonical Docker path and one canonical host path selection.
+- Preserve existing database data and migration behavior.
+
+**Strength: P7-D02 - Migration and restart behavior are sound for the audited case**
+
+`SQLiteRepository.initialize()` creates missing directories, enables WAL, and applies
+ordered migrations exactly once using `schema_migrations`. The Compose named volume
+survived the isolated stop/start test. The Docker image uses Python 3.12 and runs
+as UID/GID 10001.
+
+### MCP and external clients
+
+**Medium gap: P7-M01 - Real external MCP clients remain unverified**
+
+The official MCP SDK stdio integration is locally verified with 89 tests, including
+two independently connected scripted sessions. VS Code and Claude Code configuration
+examples exist, but this audit did not perform a real VS Code/Copilot or Claude Code
+GUI tool call. MCP startup uses the process environment for credentials and binds
+project/agent identity at startup, which is suitable for continued verification.
+
+### GitHub CI/CD
+
+**Medium gap: P7-C01 - Hosted CI and Docker validation are locally unverified**
+
+The Python 3.12 tests workflow installs the editable package and runs root tests plus
+the sample tests and benchmark smoke test. It does not currently validate:
+
+- Python compilation,
+- dashboard JavaScript syntax,
+- Docker build or Compose startup,
+- configuration/package validation beyond pytest,
+- a real hosted GitHub Actions result,
+- external MCP clients or real webhook delivery.
+
+The pull-request workflow uses `pull_request` and `workflow_call`, minimum
+`contents: read` permissions, and does not use `pull_request_target`. Standard fork
+PR behavior and missing repository secrets must remain explicitly documented.
+
+### Operations and security
+
+**High gap: P7-O01 - Readiness, database diagnostics, metrics, and correlation are absent**
+
+`GET /healthz` is liveness-only and does not verify SQLite availability or configured
+repository state. There is no `/readyz` or readiness-style endpoint, structured
+application logger, request correlation ID, MCP diagnostic endpoint, or basic metrics
+endpoint. Operational logs currently rely on framework logging and do not expose
+claim-conflict, lease-expiration, API-latency, or database-health counters.
+
+**High gap: P7-O02 - Backup and restore commands are absent**
+
+No SQLite backup/restore implementation or CLI is present. The project should use
+SQLite's backup API, integrity verification, timestamped independent test databases,
+and documented non-destructive restore steps.
+
+**Medium gaps**
+
+- `GET /dashboard` is public HTML, but its API calls are bearer-authenticated and the
+  dashboard requires a token to be entered manually.
+- SSE authentication and project membership are implemented, but close/reconnect
+  behavior and connection metrics are not observable.
+- Error handling does not consistently add correlation identifiers.
+- FastAPI/OpenAPI documentation is enabled in its default form; this is acceptable
+  for a loopback/internal deployment but should be constrained in internet deployments.
+- The HTTP service has no built-in TLS, reverse-proxy/Tailscale requirement, rate
+  limiting, or token rotation controls.
+- The existing static-analysis and Git limits are documented, but backup,
+  disk-growth, log-retention, and supported-workload policies are incomplete.
+- No dependency vulnerability scan or third-party penetration test was performed.
+- The project uses a one-process SQLite architecture and must not claim horizontal
+  scalability.
+
+### Strengths preserved
+
+- Atomic `BEGIN IMMEDIATE` claims and 30-minute leases.
+- Project membership allowlists and agent ownership checks.
+- SHA-256 token lookup with high-entropy generated bearer tokens.
+- Ordered SQLite migrations and migration backfill for legacy membership.
+- Official MCP SDK transport and shared REST/storage implementation.
+- Git hooks, signed GitHub webhook handling, replay protection, and project isolation.
+- Python AST analysis, merge forecast, replay, dashboard/SSE, and bounded histories.
+- Non-root Docker image, persistent volume, loopback Compose port, and health check.
+- A clean 89-test baseline on the declared Python 3.12 runtime.
+
+### Known limitations to carry forward
+
+- Real VS Code/Copilot and Claude Code GUI sessions are unverified.
+- Hosted GitHub Actions and real GitHub webhook delivery are unverified.
+- External deployment, TLS, backup, load testing, formal security review, and
+  penetration testing remain outstanding.
+- Forecasts and static analysis depend on operator-managed checkout freshness.
+- Reliability evidence is authenticated and recorded but self-reported.
+- SQLite is suitable for the documented single-process deployment, not horizontal
+  scaling.
+
+### Recommended implementation order
+
+1. Implement the secure token lifecycle, trusted recovery, and database-location
+   diagnostic.
+2. Implement readiness, structured operational logs, correlation IDs, and bounded
+   metrics.
+3. Implement SQLite backup/restore and integrity verification.
+4. Extend CI to cover compilation, JavaScript syntax, Docker build/start/persistence,
+   package/config validation, and hosted verification.
+5. Complete external MCP, webhook, Docker restart, and acceptance verification.
+6. Complete release/security documentation and release-candidate review.
+
+## Phase 7 post-implementation verification addendum
+
+- **Authentication & token lifecycle:** Implemented in `007_phase7_tokens_and_audit.sql`,
+  `CoreService`, `routes.py`, and `cli/main.py` (`avcs human`, `avcs token`,
+  `avcs admin recover-token`). Verified by `tests/test_token_lifecycle.py`.
+- **Database & Docker consistency:** Implemented `database_diagnostics()` and
+  `avcs db info`. Verified host CLI + Docker volume persistence across stop/restart
+  and full container rebuilds in isolated Compose runs.
+- **Real MCP client integration:** Verified two real independent **Codex CLI
+  (`0.176.0-alpha.10`)** MCP stdio sessions end-to-end against a live local AgentVCS
+  server (`get_brief`, `claim`, `declare_interface_change`, contested `claim`, `inbox`,
+  `get_ledger`, `release`, follow-up `claim`). Verified Claude Code (`2.1.341`) CLI
+  registration (`claude mcp add/list/get`); Claude interactive LLM and VS Code Copilot
+  GUI sessions remain externally unverified.
+- **Security & observability:** Fixed `OSError` filesystem-path disclosure on
+  analysis/forecast routes, added global 500 handler, security headers, `/dashboard`
+  CSP, `AGENTVCS_DISABLE_DOCS`, `/events` credential sanitization, `/readyz`,
+  admin-only `/metrics`, correlation IDs, structured JSON logging, and SSE caps.
+- **Backup & restore:** Implemented `avcs db backup`, `avcs db verify-backup`, and
+  `avcs db restore` using SQLite's online `backup()` API and integrity checks.
+- **Docker hardening:** Verified `read_only: true`, `cap_drop: [ALL]`,
+  `no-new-privileges:true`, non-root `10001:10001`, `/readyz` healthcheck, in-container
+  backup, graceful stop, and persistence across restarts.
+- **CI/CD:** Extended `.github/workflows/tests.yml` and added manual
+  `.github/workflows/release.yml` (no auto-publish). Hosted GitHub Actions execution
+  remains unverified until pushed/triggered on GitHub.
+- **Acceptance & documentation:** Added `tests/test_acceptance_e2e.py` (16-step E2E
+  acceptance test on `demo/sample_project`) and complete Phase 7 root docs.

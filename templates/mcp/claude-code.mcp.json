@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agentvcs": {
+      "type": "stdio",
+      "command": "${AGENTVCS_PYTHON}",
+      "args": ["-m", "agentvcs_mcp.server"],
+      "env": {
+        "AGENTVCS_CONFIG": "${AGENTVCS_CONFIG}",
+        "AGENTVCS_TOKEN": "${AGENTVCS_TOKEN}"
+      }
+    }
+  }
+}

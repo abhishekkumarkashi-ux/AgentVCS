@@ -15,10 +15,12 @@ from starlette.concurrency import run_in_threadpool
 from server.analysis.service import AnalysisService
 from server.config import repository_checkout_path
 from server.intelligence.service import IntelligenceService
+from server.observability import check_readiness
 from server.models.schemas import (
     AnalysisGraphRead,
     AnalysisRequest,
     AnalysisRunRead,
+    AuthAuditEventRead,
     BlastRadiusRead,
     BlastRadiusRequest,
     AgentCreate,
@@ -35,6 +37,7 @@ from server.models.schemas import (
     EventRead,
     HumanCreate,
     HumanProvisionedRead,
+    HumanSummaryRead,
     HeartbeatRequest,
     HeartbeatResult,
     LedgerRead,
@@ -57,6 +60,13 @@ from server.models.schemas import (
     ReplayRequest,
     SituationalBriefRead,
     SituationalBriefRequest,
+    TokenCreate,
+    TokenProvisionedRead,
+    TokenRead,
+    TokenRevokeRequest,
+    TokenRevokeResult,
+    TokenRotateRequest,
+    TokenRotateResult,
     VerificationRecordRequest,
 )
 from server.integrations.github import GitHubWebhookError, parse_github_delivery
@@ -95,7 +105,10 @@ def current_human(
 ) -> dict:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bearer token required")
-    human = service.authenticate(credentials.credentials)
+    token = credentials.credentials
+    if not token or len(token) > 512 or any(ch.isspace() or ord(ch) < 32 for ch in token):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bearer token")
+    human = service.authenticate(token)
     if human is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bearer token")
     return human
@@ -124,6 +137,21 @@ def raise_http_error(error: AgentVCSError) -> None:
 @router.get("/healthz")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.get("/readyz")
+def readiness(request: Request) -> JSONResponse:
+    ready, payload = check_readiness(request.app.state.repository)
+    code = status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE
+    return JSONResponse(status_code=code, content=payload)
+
+
+@router.get("/metrics")
+def operational_metrics(
+    request: Request,
+    _admin: dict = Depends(require_admin),
+) -> dict:
+    return request.app.state.metrics.snapshot(request.app.state.repository)
 
 
 @router.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
@@ -165,10 +193,15 @@ async def analyze_repository(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="configured checkout for this project does not exist",
         ) from error
-    except (ValueError, OSError) as error:
+    except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(error),
+        ) from error
+    except OSError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="configured checkout for this project could not be accessed",
         ) from error
 
 
@@ -309,32 +342,44 @@ async def event_stream(
     except AgentVCSError as error:
         raise_http_error(error)
 
+    max_sse = int(os.environ.get("AGENTVCS_MAX_SSE_CONNECTIONS", "100"))
+    metrics = getattr(request.app.state, "metrics", None)
+    if metrics is not None and not metrics.try_acquire_sse(max_sse):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="maximum concurrent SSE streams reached",
+        )
+
     async def stream():
         cursor = since
-        while not await request.is_disconnected():
-            try:
-                events = await run_in_threadpool(
-                    service.list_events,
-                    project_id,
-                    cursor,
-                    200,
-                    human_id=human["id"],
-                )
-            except AgentVCSError:
-                yield "event: access-revoked\ndata: {}\n\n"
-                break
-            for event in events:
-                cursor = event.seq
-                payload = event.model_dump(mode="json")
-                payload["payload"] = analysis.sanitize_dashboard_value(payload["payload"])
-                yield (
-                    f"id: {event.seq}\n"
-                    f"event: {event.type}\n"
-                    f"data: {json.dumps(payload, separators=(',', ':'))}\n\n"
-                )
-            if not events:
-                yield ": keep-alive\n\n"
-            await asyncio.sleep(1)
+        try:
+            while not await request.is_disconnected():
+                try:
+                    events = await run_in_threadpool(
+                        service.list_events,
+                        project_id,
+                        cursor,
+                        200,
+                        human_id=human["id"],
+                    )
+                except AgentVCSError:
+                    yield "event: access-revoked\ndata: {}\n\n"
+                    break
+                for event in events:
+                    cursor = event.seq
+                    payload = event.model_dump(mode="json")
+                    payload["payload"] = analysis.sanitize_dashboard_value(payload["payload"])
+                    yield (
+                        f"id: {event.seq}\n"
+                        f"event: {event.type}\n"
+                        f"data: {json.dumps(payload, separators=(',', ':'))}\n\n"
+                    )
+                if not events:
+                    yield ": keep-alive\n\n"
+                await asyncio.sleep(1)
+        finally:
+            if metrics is not None:
+                metrics.release_sse()
 
     return StreamingResponse(
         stream(),
@@ -373,8 +418,13 @@ async def forecast_merge(
             status_code=404,
             detail="configured checkout for this project does not exist",
         ) from error
-    except (ValueError, OSError) as error:
+    except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="configured checkout for this project could not be accessed",
+        ) from error
 
 
 @router.get("/intelligence/merge-forecasts", response_model=list[MergeForecastRead])
@@ -584,13 +634,120 @@ def create_project(
 def create_human(
     body: HumanCreate,
     service: CoreService = Depends(get_service),
-    _admin: dict = Depends(require_admin),
+    admin: dict = Depends(require_admin),
 ) -> HumanProvisionedRead:
     try:
-        human, token = service.create_human(body.name)
+        human, token = service.create_human(body.name, created_by=admin["id"])
     except AgentVCSError as error:
         raise_http_error(error)
     return HumanProvisionedRead(**human, token=token)
+
+
+@router.get("/humans", response_model=list[HumanSummaryRead])
+def list_humans(
+    service: CoreService = Depends(get_service),
+    admin: dict = Depends(require_admin),
+) -> list[HumanSummaryRead]:
+    try:
+        return [HumanSummaryRead(**row) for row in service.list_humans(admin["id"])]
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+
+@router.get("/humans/{human_id}/tokens", response_model=list[TokenRead])
+def list_human_tokens(
+    human_id: str,
+    service: CoreService = Depends(get_service),
+    admin: dict = Depends(require_admin),
+) -> list[TokenRead]:
+    try:
+        return [
+            TokenRead(**row)
+            for row in service.list_human_tokens(human_id, admin["id"])
+        ]
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+
+@router.post(
+    "/humans/{human_id}/tokens",
+    response_model=TokenProvisionedRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_human_token(
+    human_id: str,
+    body: TokenCreate,
+    service: CoreService = Depends(get_service),
+    admin: dict = Depends(require_admin),
+) -> TokenProvisionedRead:
+    try:
+        record, token = service.create_human_token(human_id, body.label, admin["id"])
+    except AgentVCSError as error:
+        raise_http_error(error)
+    return TokenProvisionedRead(**record, token=token)
+
+
+@router.post("/humans/{human_id}/tokens/rotate", response_model=TokenRotateResult)
+def rotate_human_token(
+    human_id: str,
+    body: TokenRotateRequest,
+    service: CoreService = Depends(get_service),
+    admin: dict = Depends(require_admin),
+) -> TokenRotateResult:
+    try:
+        record, token, revoked_ids = service.rotate_human_token(
+            human_id,
+            body.label,
+            admin["id"],
+            reason=body.reason,
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+    return TokenRotateResult(
+        token_record=TokenRead(**record),
+        token=token,
+        revoked_token_ids=revoked_ids,
+    )
+
+
+@router.post("/tokens/{token_id}/revoke", response_model=TokenRevokeResult)
+def revoke_token(
+    token_id: str,
+    body: TokenRevokeRequest,
+    service: CoreService = Depends(get_service),
+    admin: dict = Depends(require_admin),
+) -> TokenRevokeResult:
+    try:
+        record, already_revoked = service.revoke_token(
+            token_id,
+            admin["id"],
+            reason=body.reason,
+            current_token_id=admin.get("token_id"),
+            allow_current=body.allow_current,
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+    return TokenRevokeResult(
+        token_record=TokenRead(**record),
+        already_revoked=already_revoked,
+    )
+
+
+@router.get("/auth/audit", response_model=list[AuthAuditEventRead])
+def auth_audit_events(
+    limit: int = Query(default=100, ge=1, le=500),
+    service: CoreService = Depends(get_service),
+    admin: dict = Depends(require_admin),
+) -> list[AuthAuditEventRead]:
+    try:
+        return [
+            AuthAuditEventRead(**row)
+            for row in service.list_auth_audit_events(admin["id"], limit=limit)
+        ]
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.post("/agents/session", response_model=AgentRead, status_code=status.HTTP_201_CREATED)
@@ -834,9 +991,16 @@ def events(
     since: int = Query(default=0, ge=0),
     limit: int = Query(default=500, ge=1, le=2000),
     service: CoreService = Depends(get_service),
+    analysis: AnalysisService = Depends(get_analysis_service),
     human: dict = Depends(current_human),
 ) -> list[EventRead]:
     try:
-        return service.list_events(project_id, since, limit, human_id=human["id"])
+        items = service.list_events(project_id, since, limit, human_id=human["id"])
+        return [
+            item.model_copy(
+                update={"payload": analysis.sanitize_dashboard_value(item.payload)}
+            )
+            for item in items
+        ]
     except AgentVCSError as error:
         raise_http_error(error)

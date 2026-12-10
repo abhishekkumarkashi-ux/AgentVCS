@@ -1,29 +1,129 @@
 """FastAPI application factory and ASGI entry point."""
 
+import logging
+import os
 from pathlib import Path
+import time
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from server.analysis.service import AnalysisService
 from server.api.routes import router
 from server.config import database_path
 from server.intelligence.service import IntelligenceService
+from server.observability import (
+    MetricsRegistry,
+    configure_logging,
+    log_structured,
+    resolve_correlation_id,
+)
 from server.services.core import CoreService
 from server.storage.sqlite_repo import SQLiteRepository
 
 
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
+
+
 def create_app(database: str | None = None) -> FastAPI:
     repository = SQLiteRepository(database or database_path())
+    disable_docs = _env_flag("AGENTVCS_DISABLE_DOCS")
     application = FastAPI(
         title="AgentVCS",
         description="A shared claims ledger and enforcement layer for AI coding agents.",
         version="0.1.0",
+        docs_url=None if disable_docs else "/docs",
+        redoc_url=None if disable_docs else "/redoc",
+        openapi_url=None if disable_docs else "/openapi.json",
     )
+    logger = configure_logging()
+    metrics = MetricsRegistry()
     application.state.repository = repository
     application.state.service = CoreService(repository)
     application.state.analysis_service = AnalysisService(repository)
     application.state.intelligence_service = IntelligenceService(repository)
+    application.state.logger = logger
+    application.state.metrics = metrics
+
+    @application.middleware("http")
+    async def security_and_observability_middleware(request: Request, call_next):
+        correlation_id = resolve_correlation_id(request.headers.get("x-correlation-id"))
+        request.state.correlation_id = correlation_id
+        started = time.perf_counter()
+        is_mcp = request.headers.get("x-agentvcs-client", "").strip().lower() == "mcp"
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            metrics.record_request(500, latency_ms, is_mcp=is_mcp)
+            log_structured(
+                logger,
+                logging.ERROR,
+                "http.unhandled_error",
+                correlation_id=correlation_id,
+                method=request.method,
+                path=request.url.path,
+                error_type=type(exc).__name__,
+                latency_ms=round(latency_ms, 3),
+            )
+            raise
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        metrics.record_request(response.status_code, latency_ms, is_mcp=is_mcp)
+        response.headers.setdefault("X-Correlation-ID", correlation_id)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "geolocation=(), microphone=(), camera=()",
+        )
+        if request.url.path == "/dashboard":
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+                "base-uri 'self'; form-action 'self'",
+            )
+        if not request.url.path.startswith("/static/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        log_level = (
+            logging.ERROR
+            if response.status_code >= 500
+            else (logging.WARNING if response.status_code >= 400 else logging.INFO)
+        )
+        if request.url.path not in {"/healthz", "/readyz"} or response.status_code >= 400:
+            log_structured(
+                logger,
+                log_level,
+                "http.request",
+                correlation_id=correlation_id,
+                method=request.method,
+                path=request.url.path,
+                status_code=response.status_code,
+                latency_ms=round(latency_ms, 3),
+                client="mcp" if is_mcp else "http",
+            )
+        return response
+
+    @application.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        correlation_id = getattr(request.state, "correlation_id", None)
+        log_structured(
+            logger,
+            logging.ERROR,
+            "http.exception",
+            correlation_id=correlation_id,
+            method=request.method,
+            path=request.url.path,
+            error_type=type(exc).__name__,
+        )
+        content = {"detail": "Internal server error"}
+        if correlation_id:
+            content["correlation_id"] = correlation_id
+        return JSONResponse(status_code=500, content=content)
+
     application.include_router(router)
     application.mount(
         "/static",
