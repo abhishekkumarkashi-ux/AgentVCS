@@ -157,3 +157,21 @@ def test_mcp_diagnostic_helper_reports_status_without_exposing_token(tmp_path):
         assert report["authenticated_human"]["id"] == admin["id"]
         assert report["agent_session_id"].startswith("a_")
         assert admin_token not in json.dumps(report)
+
+
+def test_cli_unified_doctor_reports_status_without_leaking_secrets(tmp_path, monkeypatch):
+    db_path = tmp_path / "doctor.db"
+    SQLiteRepository = __import__("server.storage.sqlite_repo", fromlist=["SQLiteRepository"]).SQLiteRepository
+    CoreService(SQLiteRepository(db_path)).initialize("doc-proj", "Admin")
+    monkeypatch.setenv("AGENTVCS_DATABASE_PATH", str(db_path))
+    monkeypatch.delenv("AGENTVCS_DATABASE_URL", raising=False)
+    monkeypatch.setenv("AGENTVCS_SERVER_URL", "http://127.0.0.1:59999")
+    monkeypatch.setenv("AGENTVCS_TOKEN", "doctor-secret-token-never-print")
+
+    runner = CliRunner()
+    res = runner.invoke(app, ["doctor"])
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.output)
+    assert payload["ok"] is True
+    assert payload["database"]["exists"] is True
+    assert "doctor-secret-token-never-print" not in res.output
