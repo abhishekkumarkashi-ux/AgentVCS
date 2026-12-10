@@ -514,6 +514,7 @@ class SituationalBriefRead(BaseModel):
     task: str
     detail_level: BriefDetail
     sections: dict[str, Any]
+    content_safety: dict[str, Any] = Field(default_factory=dict)
     recommended_actions: list[str]
     text: str
     uncertainties: list[str] = Field(default_factory=list)

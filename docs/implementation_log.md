@@ -203,3 +203,41 @@ remain unverified.
   on the operator-managed checkout and analysis snapshot. Reliability reflects
   recorded events only; it is not an independent judgment of intent or code quality.
   Hosted CI and real Claude Code/Copilot GUI sessions remain unverified.
+
+## Phase 6 — Demo, benchmark, and deployment readiness
+
+**Status:** Implemented and locally tested. Docker, hosted CI, and external MCP host
+validation remain unverified.
+
+- Added `demo/sample_project`, a tested FastAPI user service with an explicit
+  dependency chain. Its four tests pass independently from the repository root.
+- Expanded the shared MCP stdio integration to copy that fixture into a temporary
+  repository, create real divergent Git branches, and connect two independent MCP
+  client sessions to one isolated API and SQLite database. The scripted scenario
+  verifies claims and conflict handling, analysis, non-unknown merge forecasting,
+  authenticated `avcs verify`, REST dashboard access, replay, and releases. It is
+  driven by scripted tool calls; it is not represented as autonomous AI agents.
+- Added `python -m demo.run_demo` as the reproducible entry point. The documented
+  command passed.
+- Fixed the reviewed medium-severity prompt-injection issue in situational briefs:
+  authored claim, decision, notice, and interface-impact text is marked as untrusted
+  in structured data and separated into a labeled JSON data block. The response
+  schema now exposes `content_safety`, MCP descriptions warn consumers, and a
+  regression test covers instruction-like claim, decision, and contract strings.
+- Added configurable `demo.benchmark` for authenticated local REST/SQLite event
+  reads. An isolated 80-operation run after 10 warmups measured 1.726040 seconds,
+  21.5734 ms average, 20.1643 ms median, 31.3124 ms p95, 46.35 operations/second,
+  and zero HTTP errors. This in-process smoke result is not a production capacity
+  estimate.
+- Added a Python 3.12 non-root Docker image, loopback-only Compose example, persistent
+  SQLite volume, health check, security/deployment checklist, troubleshooting,
+  changelog, and sample/demo runbook. The Python 3.12 GitHub Actions workflow now
+  includes the root test suite, sample tests, and benchmark smoke test.
+- **Validation:** The complete root suite passes **89 tests** on Python 3.12.10; the
+  sample project independently passes **4 tests**; the documented MCP demo passes;
+  changed Python files compile; Compose YAML parses; `git diff --check` passes.
+  Pytest reports a pre-existing Starlette/httpx deprecation warning.
+- **Limitations:** Docker is not installed here, so image build, container health,
+  volume persistence, and Compose startup were not tested. Hosted GitHub Actions,
+  external MCP UI sessions, production deployment, and networked load testing were
+  not run.

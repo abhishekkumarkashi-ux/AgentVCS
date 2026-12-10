@@ -172,3 +172,17 @@ events into a projection rather than querying current state. Unsupported event
 versions and malformed payloads produce warnings and an incomplete-state flag.
 The projection is capped at 5,000 events. The dashboard and MCP tools are adapters
 to these same services and do not create a second ledger or event store.
+
+## Phase 6 deployment and trust boundary
+
+Situational briefs keep project- and agent-authored prose in a marked untrusted data
+block. Their structured response exposes `content_safety` and marks relevant
+authored records with `content_trust`; consumers must not interpret those values as
+instructions. The scripted Phase 6 demo runs two independent MCP stdio clients
+against an isolated API and SQLite database, but does not use autonomous LLM agents.
+
+The Docker image runs as a dedicated non-root user and expects persistent SQLite
+storage at `/data/agentvcs.db`. Compose binds the service to loopback by default.
+TLS, access control for shared deployments, backups, monitoring, and repository
+checkout provisioning remain operator responsibilities. The container and external
+deployment must be verified in the target environment.

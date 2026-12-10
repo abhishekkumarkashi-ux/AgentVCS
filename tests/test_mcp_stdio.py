@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -27,6 +28,17 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _git(root: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", *arguments],
+        cwd=root,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
 
 
 def _start_api(database: Path) -> tuple[uvicorn.Server, threading.Thread, str]:
@@ -145,15 +157,24 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
     service.add_project_member(project.id, _human_b["id"], _admin["id"])
     repository_root = tmp_path / "repositories"
     checkout = repository_root / project.id
-    (checkout / "src").mkdir(parents=True)
-    (checkout / "src" / "auth.py").write_text(
-        "def get_current_user(token: str) -> User:\n    return token\n",
+    shutil.copytree(PROJECT_ROOT / "demo" / "sample_project" / "src", checkout / "src")
+    _git(checkout, "init", "-b", "main")
+    _git(checkout, "config", "user.email", "agentvcs-test@example.test")
+    _git(checkout, "config", "user.name", "AgentVCS test")
+    _git(checkout, "add", ".")
+    _git(checkout, "commit", "-m", "Sample service baseline")
+    _git(checkout, "checkout", "-b", "feature")
+    auth_file = checkout / "src" / "auth.py"
+    auth_file.write_text(
+        auth_file.read_text(encoding="utf-8") + "\n# Feature branch authentication work.\n",
         encoding="utf-8",
     )
-    (checkout / "src" / "client.py").write_text(
-        "from .auth import get_current_user\n\ndef current_user(token: str):\n    return get_current_user(token)\n",
-        encoding="utf-8",
-    )
+    _git(checkout, "add", "src/auth.py")
+    _git(checkout, "commit", "-m", "Update authentication")
+    _git(checkout, "checkout", "main")
+    (checkout / "README.md").write_text("Sample service on main.\n", encoding="utf-8")
+    _git(checkout, "add", "README.md")
+    _git(checkout, "commit", "-m", "Update main documentation")
     monkeypatch.setenv("AGENTVCS_REPOSITORIES_ROOT", str(repository_root))
     server, thread, base_url = _start_api(database)
     try:
@@ -282,6 +303,47 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                     assert claim_a["paths"] == ["src/auth.py"]
                     assert claim_a["lease_expires_at"]
 
+                    merge_forecast = await _call(
+                        agent_a,
+                        "forecast_merge",
+                        {"source_branch": "feature", "target_branch": "main"},
+                    )
+                    assert merge_forecast["ok"]
+                    assert merge_forecast["result"]["status"] == "complete"
+                    verify_env = _server_env(
+                        base_url=base_url,
+                        project_id=project.id,
+                        token=token_a,
+                        tool="codex",
+                        label="agent-a",
+                    )
+                    verified = subprocess.run(
+                        [
+                            sys.executable,
+                            "-m",
+                            "cli.main",
+                            "verify",
+                            "--repo",
+                            str(checkout),
+                            "--branch",
+                            "feature",
+                            "--base",
+                            "main",
+                            "--head",
+                            "feature",
+                            "--mode",
+                            "all",
+                        ],
+                        cwd=PROJECT_ROOT,
+                        env=verify_env,
+                        text=True,
+                        capture_output=True,
+                        timeout=15,
+                        check=False,
+                    )
+                    assert verified.returncode == 0, verified.stderr
+                    assert json.loads(verified.stdout)["ok"] is True
+
                     rest_claims = api.get(
                         "/claims",
                         params={"project_id": project.id},
@@ -298,7 +360,7 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                         agent_b,
                         "claim",
                         {
-                            "paths": ["src/client.py"],
+                            "paths": ["src/api.py"],
                             "intent": "Update authentication caller",
                         },
                     )
@@ -308,14 +370,17 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
 
                     baseline = await _call(agent_a, "analyze_repository")
                     assert baseline["ok"]
-                    assert baseline["result"]["file_count"] == 2
+                    assert baseline["result"]["file_count"] >= 4
                     dependencies = await _call(
                         agent_b,
                         "get_dependencies",
-                        {"path": "src/client.py"},
+                        {"path": "src/api.py"},
                     )
                     assert dependencies["ok"]
-                    assert dependencies["result"]["dependencies"][0]["target_path"] == "src/auth.py"
+                    assert any(
+                        dependency["target_path"] == "src/auth.py"
+                        for dependency in dependencies["result"]["dependencies"]
+                    )
 
                     contract = await _call(
                         agent_a,
@@ -352,7 +417,7 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                             "title": "Handle optional user",
                             "description": "Check for None before using the current user.",
                             "reasoning": "The auth contract now permits missing users.",
-                            "related_files": ["src/client.py"],
+                            "related_files": ["src/api.py"],
                         },
                     )
                     assert decision["ok"]
@@ -379,6 +444,13 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                         change["breaking"]
                         for change in updated_analysis["result"]["contract_changes"]
                     )
+                    dashboard = api.get(
+                        "/dashboard/overview",
+                        params={"project_id": project.id},
+                        headers={"Authorization": f"Bearer {token_a}"},
+                    )
+                    assert dashboard.status_code == 200
+                    assert dashboard.json()["project"]["id"] == project.id
                     blast = await _call(
                         agent_b,
                         "get_blast_radius",
@@ -386,7 +458,7 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                     )
                     assert blast["ok"]
                     assert any(
-                        item["path"] == "src/client.py"
+                        item["path"] == "src/api.py"
                         for item in blast["result"]["affected_files"]
                     )
                     changes = await _call(agent_b, "get_contract_changes")
@@ -406,7 +478,7 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                         "get_brief",
                         {"task": "Update auth caller", "paths": ["src/auth.py"]},
                     )
-                    assert "Static dependency impact: src/client.py" in updated_brief["result"]
+                    assert "Static dependency impact: src/api.py" in updated_brief["result"]
 
                     heartbeat = await _call(
                         agent_a,
@@ -485,6 +557,12 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                         },
                     )
                     assert released_b["ok"]
+                    final_replay = await _call(agent_a, "replay_events", {"limit": 100})
+                    assert final_replay["ok"]
+                    assert any(
+                        event["type"] == "decision.logged"
+                        for event in final_replay["result"]["events"]
+                    )
                     released_heartbeat = await _call(
                         agent_b,
                         "heartbeat",

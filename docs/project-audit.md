@@ -137,3 +137,96 @@ the available Python 3.13 runtime. Python 3.12 CI and hosted GitHub workflow exe
 remain unverified; webhook delivery and real AI-client integrations have not been
 tested against external services. This addendum is not a new independent security
 audit or a recalculation of the historical score.
+
+## Current audit — Phase 5
+
+**Audit date:** 2026-12-10
+
+**Audited snapshot:** Local `main` at `97e980b` (`Implement Phase 5 intelligence
+features`); worktree was clean during inspection. This commit is one commit ahead of
+`origin/main` and has not been pushed.
+
+**Current implementation-maturity score:** **8.1 / 10**
+
+**Test verification:** **88 passed** on Python 3.12.10 (`.venv312`).
+
+### Executive summary
+
+The implementation log now documents Phases 1–5 as implemented, including claims
+and access control, MCP, Git enforcement, Python static analysis, a dashboard, and
+Phase 5 forecasting/replay/reliability features. The full test suite passed on the
+project's declared Python 3.12 runtime during this audit. Phase 5 also has focused
+tests for merge conflicts and rename/dependency risks, replay, reliability, API
+authorization, and MCP integration.
+
+This is a strong, locally verified implementation, not a production-readiness
+certification. Hosted CI and real external MCP/GitHub integrations remain
+unverified. Reliability reports include authenticated but self-reported CLI
+verification outcomes, and should not be used as objective trust or access-control
+decisions.
+
+### Current scorecard
+
+| Area | Weight | Score | Basis |
+|---|---:|---:|---|
+| Feature and roadmap implementation | 20% | 8.5/10 | All five implementation phases are represented in code, tests, and docs; some hosting/external validation is outstanding |
+| Authorization and data isolation | 20% | 8.5/10 | Membership and agent ownership checks are implemented and API-tested; this audit was not a penetration test |
+| Correctness and test verification | 15% | 9.0/10 | 88 tests passed on Python 3.12.10, including API, CLI, MCP, Git and intelligence coverage |
+| Architecture and data integrity | 15% | 8.0/10 | Shared service layer, ordered migrations, versioned events, and bounded replay/forecast storage |
+| Analysis and forecast transparency | 10% | 7.5/10 | Confirmed Git conflicts are separated from advisory signals; forecasts depend on checkout and analysis freshness |
+| Documentation and usability | 10% | 8.0/10 | Phase-specific docs, API references, setup instructions, and limitations are maintained |
+| Operations and external validation | 10% | 6.0/10 | Python 3.12 is locally verified; hosted CI, real MCP host sessions, and production/load behavior are not |
+| **Weighted total** | **100%** | **8.1/10** | **Mature, locally verified implementation with external and trust-evidence limitations** |
+
+This is a reviewer rubric, not a standardized benchmark. The score rates
+implementation maturity, not production readiness, security certification, or
+individual agent quality.
+
+### Current findings
+
+#### A-05 — Medium: Verification evidence is authenticated but self-reported
+
+The CLI posts its verification outcome to `/intelligence/verification`; the service
+checks that the authenticated human owns the project agent and records the result.
+The server does not independently reproduce the target repository's local
+verification. An authorized agent owner can therefore submit a misleading result,
+and repeated runs create separate observations.
+
+This limitation is disclosed in [Phase 5 documentation](phase5-intelligence.md).
+Treat reliability scores as summaries of recorded coordination evidence only; do
+not use them for authorization, personnel decisions, or claims of intent. If scores
+will drive consequential decisions, replace self-reported outcomes with
+independently verifiable CI attestations and deduplicate equivalent verification
+runs.
+
+#### A-06 — Medium: Hosted and real-client validation remains outstanding
+
+The 88-test suite passes locally on Python 3.12.10, but the hosted GitHub Actions
+workflow and real VS Code Copilot/Claude Code MCP sessions have not been verified.
+GitHub webhook delivery and deployment behavior against an external service are
+also outside this run.
+
+**Recommendation:** Run the configured CI workflow and perform a documented
+end-to-end MCP and webhook check in a controlled environment before making external
+support or deployment guarantees.
+
+#### A-07 — Low/medium: Forecast and static-analysis evidence is bounded and advisory
+
+Merge forecasts use operator-managed refs; they do not fetch branches, run CI, or
+merge. Dependency and line-overlap findings are risk signals, not proof of a
+semantic conflict. The documented scan limits and the 5,000-event replay ceiling
+bound resource use but also limit coverage.
+
+**Recommendation:** Keep checkout freshness visible to operators and use CI/tests as
+the final integration gate.
+
+### Verification performed for this update
+
+- Read the Phase 0–5 implementation history, existing historical audit, current
+  Phase 5 documentation, README, and Python runtime constraints.
+- Re-ran the complete suite: **88 passed** on Python 3.12.10. Pytest emitted one
+  Starlette deprecation warning concerning its `httpx` test client integration.
+- Confirmed the repository was clean at commit `97e980b`; local `main` is one commit
+  ahead of `origin/main`.
+- This review was not a third-party security assessment, dependency audit, external
+  integration test, load test, or production deployment review.

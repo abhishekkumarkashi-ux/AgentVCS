@@ -16,7 +16,9 @@ branch reconciliation. Phase 4 adds bounded Python AST analysis, incremental
 dependency graphs, interface snapshots and impact notices, authenticated REST/SSE,
 and a live coordination dashboard. Phase 5 adds read-only merge forecasting,
 event-based reliability evidence, historical state replay, situational briefs, and
-dashboard coordination risks.
+dashboard coordination risks. Phase 6 adds a sample service, a scripted MCP
+integration demo, a local benchmark runner, and a container deployment starting
+point; hosted and Docker validation remain environment-dependent.
 
 ## Requirements and installation
 
@@ -246,6 +248,19 @@ Run the unit, API, CLI, and concurrency tests:
 ```powershell
 python -m pytest
 ```
+
+## Demo, benchmark, and deployment
+
+Install development dependencies, then run the temporary two-session MCP workflow
+with `python -m demo.run_demo`. It uses scripted clients, not autonomous LLM agents,
+and copies the sample project before making changes. Run
+`python -m demo.benchmark --iterations 500 --warmup 25` for a local authenticated
+REST/SQLite read benchmark. See the [Phase 6 runbook](docs/phase6-readiness.md) for
+measurement scope, deployment checklist, and unverified Docker/hosted checks.
+
+`docker compose up --build` is provided as a deployment starting point with a
+non-root container and persistent SQLite volume. Build and runtime behavior have not
+been verified in an environment without Docker.
 
 ## Current limitations
 
