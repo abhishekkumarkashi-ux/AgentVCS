@@ -1,0 +1,276 @@
+(() => {
+  const form = document.querySelector("#connect-form");
+  const status = document.querySelector("#status");
+  const workspace = document.querySelector("#workspace");
+  const connection = document.querySelector("#connection");
+  let token = "";
+  let projectId = "";
+  let streamController = null;
+  let lastEventId = 0;
+
+  const setStatus = (message) => { status.textContent = message; };
+  const makeItem = (title, detail, tags = []) => {
+    const item = document.createElement("article");
+    item.className = "item";
+    const heading = document.createElement("strong");
+    heading.textContent = title;
+    item.append(heading);
+    if (detail) {
+      const description = document.createElement("small");
+      description.textContent = detail;
+      item.append(description);
+    }
+    for (const [label, kind] of tags) {
+      const tag = document.createElement("span");
+      tag.className = `pill ${kind || ""}`;
+      tag.textContent = label;
+      item.append(tag);
+    }
+    return item;
+  };
+  const date = (value) => value ? new Date(value).toLocaleString() : "not recorded";
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, {
+      ...options,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.headers || {}),
+      },
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.detail || `Request failed (${response.status})`);
+    }
+    return response.json();
+  }
+
+  async function refresh() {
+    const overview = await api(`/dashboard/overview?project_id=${encodeURIComponent(projectId)}`);
+    document.querySelector("#project-name").textContent = overview.project.name;
+    document.querySelector("#repo-name").textContent = overview.project.repo_url || projectId;
+    document.querySelector("#agent-count").textContent = overview.active_agents;
+    document.querySelector("#claim-count").textContent = overview.claims.length;
+    document.querySelector("#coordination-status").textContent = overview.coordination_status.replace(/_/g, " ");
+    document.querySelector("#analysis-count").textContent = overview.analysis
+      ? `${overview.analysis.file_count} files`
+      : "Not analyzed";
+    document.querySelector("#analysis-time").textContent = overview.analysis
+      ? `Updated ${date(overview.analysis.created_at)} · ${overview.analysis.breaking_change_count} breaking changes`
+      : "Static Python analysis";
+
+    const agents = document.querySelector("#agents");
+    agents.replaceChildren();
+    overview.agents.forEach((agent) => agents.append(makeItem(
+      `${agent.label} · ${agent.tool}`,
+      `${agent.human} · last heartbeat ${date(agent.last_seen)}`,
+      [[agent.activity, agent.activity === "active" ? "" : "warning"]],
+    )));
+    if (!overview.agents.length) agents.append(makeItem("No registered agents", "Agent activity will appear here."));
+
+    const claims = document.querySelector("#claims");
+    claims.replaceChildren();
+    overview.claims.forEach((claim) => {
+      const owner = overview.agents.find((agent) => agent.id === claim.agent_id);
+      claims.append(makeItem(
+        claim.paths.map((path) => path.path).join(", "),
+        `${owner ? `${owner.label} (${owner.tool})` : claim.agent_id} · ${claim.intent} · lease expires ${date(claim.lease_expires_at)}`,
+        [[claim.status, claim.status === "active" ? "" : "warning"]],
+      ));
+    });
+    if (!overview.claims.length) claims.append(makeItem("No active claims", "The project has no current leases."));
+
+    const inbox = document.querySelector("#inbox");
+    inbox.replaceChildren();
+    overview.inbox.forEach((notice) => inbox.append(makeItem(
+      notice.kind,
+      `${date(notice.created_at)} · ${JSON.stringify(notice.payload)}`,
+      [[notice.read_at ? "read" : "unread", notice.read_at ? "" : "warning"]],
+    )));
+    if (!overview.inbox.length) inbox.append(makeItem("Inbox clear", "No notices are addressed to you."));
+
+    const events = document.querySelector("#events");
+    events.replaceChildren();
+    overview.events.forEach((event) => {
+      const row = document.createElement("li");
+      const label = document.createElement("strong");
+      label.textContent = event.type;
+      row.append(label, document.createTextNode(` · ${date(event.ts)} · ${JSON.stringify(event.payload)}`));
+      events.append(row);
+      lastEventId = Math.max(lastEventId, event.seq);
+    });
+
+    const contracts = await api(`/analysis/contracts?project_id=${encodeURIComponent(projectId)}`);
+    const contractList = document.querySelector("#contracts");
+    contractList.replaceChildren();
+    contracts.changes.forEach((change) => contractList.append(makeItem(
+      `${change.kind}: ${change.symbol}`,
+      `${change.path} · ${change.before && change.after ? `${JSON.stringify(change.before)} → ${JSON.stringify(change.after)}` : "public interface changed"}`,
+      [[change.breaking ? "potentially breaking" : "additive", change.breaking ? "danger" : ""]],
+    )));
+    if (!contracts.changes.length) contractList.append(makeItem("No detected changes", "Analyze the repository to compare against the previous snapshot."));
+
+    await renderGraph();
+  }
+
+  async function renderGraph() {
+    const result = await api(`/analysis/graph?project_id=${encodeURIComponent(projectId)}`);
+    const host = document.querySelector("#graph");
+    const graphWarning = document.querySelector("#graph-warning");
+    graphWarning.hidden = !result.truncated;
+    graphWarning.textContent = result.truncated
+      ? "Graph size limit reached; some nodes or edges are omitted. Consult the API's truncated flag."
+      : "";
+    host.replaceChildren();
+    const files = result.nodes.filter((node) => node.kind === "file").slice(0, 60);
+    if (!files.length) {
+      host.append(makeItem("No dependency graph yet", "Run repository analysis to populate it."));
+      return;
+    }
+    const width = Math.max(650, files.length * 115);
+    const height = 220;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", height);
+    const positions = new Map(files.map((file, index) => [
+      file.id,
+      { x: 45 + index * 105, y: index % 2 ? 145 : 65, label: file.path },
+    ]));
+    result.edges
+      .filter((edge) => edge.type === "import" || edge.type === "from_import")
+      .forEach((edge) => {
+        const source = positions.get(edge.source);
+        const target = positions.get(edge.target);
+        if (!source || !target) return;
+        const line = document.createElementNS(svg.namespaceURI, "line");
+        line.setAttribute("x1", source.x);
+        line.setAttribute("y1", source.y);
+        line.setAttribute("x2", target.x);
+        line.setAttribute("y2", target.y);
+        svg.append(line);
+      });
+    positions.forEach((position) => {
+      const circle = document.createElementNS(svg.namespaceURI, "circle");
+      circle.setAttribute("cx", position.x);
+      circle.setAttribute("cy", position.y);
+      circle.setAttribute("r", "7");
+      svg.append(circle);
+      const label = document.createElementNS(svg.namespaceURI, "text");
+      label.setAttribute("x", position.x + 10);
+      label.setAttribute("y", position.y + 4);
+      label.textContent = position.label;
+      svg.append(label);
+    });
+    host.append(svg);
+  }
+
+  async function connectStream() {
+    if (streamController) streamController.abort();
+    streamController = new AbortController();
+    const signal = streamController.signal;
+    while (!signal.aborted) {
+      try {
+        const response = await fetch(`/stream?project_id=${encodeURIComponent(projectId)}`, {
+          headers: { Authorization: `Bearer ${token}`, "Last-Event-ID": String(lastEventId) },
+          signal,
+        });
+        if (response.status === 401 || response.status === 403) {
+          connection.textContent = "Access denied";
+          connection.classList.remove("connected");
+          return;
+        }
+        if (!response.ok || !response.body) throw new Error(`Stream failed (${response.status})`);
+        connection.textContent = "Live updates connected";
+        connection.classList.add("connected");
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary;
+          while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const id = block.match(/^id: (\d+)$/m);
+            if (id) lastEventId = Math.max(lastEventId, Number(id[1]));
+            if (block.includes("\ndata: ")) {
+              refresh().catch((error) => setStatus(error.message));
+            }
+          }
+        }
+        if (!signal.aborted) connection.textContent = "Reconnecting…";
+      } catch (error) {
+        if (signal.aborted) return;
+        connection.textContent = "Live stream unavailable · reconnecting";
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1800));
+    }
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    token = document.querySelector("#token").value;
+    projectId = document.querySelector("#project-id").value.trim();
+    setStatus("Authenticating and loading project data…");
+    try {
+      await refresh();
+      workspace.hidden = false;
+      document.querySelector("#token").value = "";
+      setStatus("Connected. The dashboard remains available if live updates disconnect.");
+      connectStream();
+    } catch (error) {
+      workspace.hidden = true;
+      connection.textContent = "Not connected";
+      setStatus(error.message);
+    }
+  });
+
+  document.querySelector("#refresh-button").addEventListener("click", () => {
+    refresh().then(() => setStatus("Dashboard refreshed.")).catch((error) => setStatus(error.message));
+  });
+  document.querySelector("#analyze-button").addEventListener("click", async () => {
+    setStatus("Analyzing the configured checkout…");
+    try {
+      const run = await api("/analysis", {
+        method: "POST",
+        body: JSON.stringify({ project_id: projectId }),
+      });
+      await refresh();
+      setStatus(
+        run.warnings.length
+          ? `Analysis complete with ${run.warnings.length} file warning(s): ${run.warnings.map((warning) => `${warning.path} (${warning.kind})`).join(", ")}`
+          : "Repository analysis complete.",
+      );
+    } catch (error) {
+      setStatus(error.message);
+    }
+  });
+  document.querySelector("#dependencies-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const path = document.querySelector("#dependency-path").value;
+      const result = await api(`/analysis/dependencies?project_id=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`);
+      document.querySelector("#dependency-results").textContent = JSON.stringify(result, null, 2);
+    } catch (error) {
+      document.querySelector("#dependency-results").textContent = error.message;
+    }
+  });
+  document.querySelector("#blast-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const changed_paths = document.querySelector("#changed-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
+      const depth = Number(document.querySelector("#blast-depth").value);
+      const result = await api("/analysis/blast-radius", {
+        method: "POST",
+        body: JSON.stringify({ project_id: projectId, changed_paths, depth }),
+      });
+      document.querySelector("#blast-results").textContent = JSON.stringify(result, null, 2);
+    } catch (error) {
+      document.querySelector("#blast-results").textContent = error.message;
+    }
+  });
+})();

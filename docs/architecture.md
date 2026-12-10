@@ -11,6 +11,8 @@ not store project source code.
 - `server/services/`: claim, lease, contract, verification, notification, and replay logic.
 - `server/storage/`: repository interface, SQLite implementation, and schema migration.
 - `server/models/`: Pydantic and database-facing types.
+- `server/analysis/`: non-executing Python AST extraction, dependency resolution,
+  contract diffing, and blast-radius reporting.
 - `server/worker/`: the one-process background analysis worker.
 - `server/integrations/`: Git and GitHub integration.
 - `cli/`: Typer commands that use the shared service layer.
@@ -49,7 +51,8 @@ enabled for file-backed databases. Schema creation is idempotent and versioned a
 `server/storage/migrations/002_phase2_coordination.sql`. Phase 2 adds persisted
 interface contracts and project decisions; notices continue using the existing
 notice table. Migration 003 adds project membership; migration 004 adds the
-transactional GitHub webhook delivery registry.
+transactional GitHub webhook delivery registry. Migration 005 adds the incremental
+AST cache, contract/dependency snapshots, and per-snapshot notice deduplication.
 
 ## Claim lifecycle
 
@@ -89,9 +92,9 @@ as REST clients. The stdio process has no separate claim state.
 
 MCP calls can read the ledger/inbox, create and check claims, renew or release owned
 leases, declare interface contracts, record decisions, and generate a deterministic
-situational brief. Contracts create notices for other project agents with active
-claims. This is coordination signaling, not semantic dependency analysis; contract
-impact remains advisory until the later impact-analysis phase.
+situational brief. MCP analysis tools call the same authenticated REST service.
+Analysis-based notifications narrow recipients to active claim owners of statically
+affected files.
 
 ## Phase 3 Git integration
 
@@ -125,3 +128,26 @@ hard when verification is unavailable.
 
 SQLite with WAL mode is the initial implementation. Repository interfaces preserve a
 future PostgreSQL-compatible architecture.
+
+## Phase 4 static analysis and dashboard
+
+The server operator configures `AGENTVCS_REPOSITORIES_ROOT`; a project's checkout is
+the direct child named for that project ID. The API accepts no caller-supplied local
+path. After membership validation, analysis reads bounded `.py` files in a worker
+thread, hashes content, reuses unchanged per-file AST metadata, and persists the
+latest graph and contract snapshots. Source text is never persisted. VCS directories,
+virtual environments, generated output, build output, and symlinks are skipped.
+
+The AST analyzer does not execute modules. The dependency graph links file and
+symbol nodes with import, definition, call, and inheritance edges. Import resolution
+records resolved, partially resolved, or unresolved status and a confidence value;
+runtime-generated behavior is outside the static model. Public-symbol snapshots
+detect interface changes independently of body-only changes. Blast-radius reports
+walk reverse import edges with a depth cap and cycle protection. Relevant notices
+use the existing notice and event tables and deduplicate by snapshot/agent.
+
+The dashboard is a Jinja2 page with local SVG/CSS/JavaScript. REST data and the event
+stream require bearer authentication and project membership. SSE polls the durable
+project event log with a bounded page size and replays after `Last-Event-ID`; it has
+no per-client in-memory event queue. If SSE is disconnected, the dashboard can
+refresh through REST.

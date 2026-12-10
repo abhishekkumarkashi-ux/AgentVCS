@@ -111,3 +111,26 @@
   not receive repository secrets in standard `pull_request` workflows.
 - Merge analysis: Use `git merge-tree --write-tree` where available (Git 2.38+);
   report it as unavailable instead of modifying the worktree when unsupported.
+
+## Phase 4 static analysis and dashboard
+
+- Status: accepted
+- Repository mapping: The server operator configures
+  `AGENTVCS_REPOSITORIES_ROOT`; each project's trusted checkout is a direct child
+  named by project ID. Analysis endpoints do not accept filesystem paths. Git clone
+  and freshness management remain operator responsibilities.
+- Analysis: Use the Python standard-library AST and `tokenize` only. Never import or
+  execute analyzed modules. Bound scans by file count and source size, ignore common
+  generated/build/environment directories, and allow additional repository-relative
+  exclusions.
+- Incrementality: Persist content hashes plus per-file AST results and rebuild the
+  dependency graph from current cached records. Retain at most 50 project snapshots;
+  source text is not stored.
+- Contract semantics: Compare only public AST symbols; first analysis establishes
+  the baseline. Breaking status is deterministic and advisory, and rename matching
+  is a static signature heuristic.
+- Realtime: SSE polls the existing sequenced event table and uses event IDs for
+  reconnection/replay; do not create an in-memory queue or secondary event store.
+- Dashboard: Serve a lightweight Jinja2 page and local SVG graph without a build
+  pipeline. The UI holds its bearer token in memory only and sends it in request
+  headers, not URLs or persistent browser storage.

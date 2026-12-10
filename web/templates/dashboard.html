@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentVCS dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/dashboard.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">AIR-TRAFFIC CONTROL FOR AI CODING AGENTS</p>
+      <h1>AgentVCS <span>Coordination dashboard</span></h1>
+    </div>
+    <div id="connection" class="connection">Not connected</div>
+  </header>
+
+  <main>
+    <section class="panel access-panel" aria-labelledby="access-heading">
+      <div>
+        <p class="eyebrow">PRIVATE PROJECT DATA</p>
+        <h2 id="access-heading">Connect to a project</h2>
+        <p class="muted">Use your AgentVCS bearer token. It stays in this page's memory and is not saved.</p>
+      </div>
+      <form id="connect-form" class="connect-form">
+        <label>Project ID<input id="project-id" required autocomplete="off"></label>
+        <label>Bearer token<input id="token" required type="password" autocomplete="off"></label>
+        <button type="submit">Connect</button>
+      </form>
+    </section>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+
+    <section id="workspace" class="workspace" hidden>
+      <div class="summary-grid">
+        <article class="metric panel"><span>Project</span><strong id="project-name">—</strong><small id="repo-name">—</small></article>
+        <article class="metric panel"><span>Active agents</span><strong id="agent-count">0</strong><small>Seen in the last five minutes</small></article>
+        <article class="metric panel"><span>Active claims</span><strong id="claim-count">0</strong><small>Current project leases</small></article>
+        <article class="metric panel"><span>Latest analysis</span><strong id="analysis-count">Not analyzed</strong><small id="analysis-time">Static Python analysis</small></article>
+        <article class="metric panel"><span>Coordination</span><strong id="coordination-status">—</strong><small>Claims, notices, and contract status</small></article>
+      </div>
+
+      <div class="columns">
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">PRESENCE</p><h2>Agent monitor</h2></div></div>
+          <div id="agents" class="item-list"></div>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">LEASES</p><h2>Claims monitor</h2></div></div>
+          <div id="claims" class="item-list"></div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="section-heading">
+          <div><p class="eyebrow">STATIC ANALYSIS</p><h2>Dependency graph</h2></div>
+          <button id="analyze-button" type="button" class="secondary">Analyze repository</button>
+        </div>
+        <p class="muted">Imports are possible dependencies, not proof of runtime execution. Python files only.</p>
+        <p id="graph-warning" class="muted" hidden></p>
+        <div id="graph" class="graph" role="img" aria-label="Repository dependency graph"></div>
+        <details>
+          <summary>Inspect a file's dependencies</summary>
+          <form id="dependencies-form" class="inline-form">
+            <label>Repository-relative Python path<input id="dependency-path" placeholder="src/api.py" required></label>
+            <button type="submit" class="secondary">Inspect</button>
+          </form>
+          <pre id="dependency-results" class="results">Select a file to see its direct imports and dependents.</pre>
+        </details>
+        <details>
+          <summary>Calculate blast radius</summary>
+          <form id="blast-form" class="inline-form">
+            <label>Changed paths (one per line)<textarea id="changed-paths" rows="2" placeholder="src/auth.py" required></textarea></label>
+            <label class="depth-label">Depth<input id="blast-depth" type="number" min="1" max="20" value="5"></label>
+            <button type="submit" class="secondary">Calculate</button>
+          </form>
+          <pre id="blast-results" class="results">Enter changed file paths to calculate direct and indirect dependents.</pre>
+        </details>
+      </section>
+
+      <div class="columns">
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">PUBLIC INTERFACES</p><h2>Contract changes</h2></div></div>
+          <div id="contracts" class="item-list"></div>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">AUTHENTICATED HUMAN</p><h2>Agent inbox</h2></div></div>
+          <div id="inbox" class="item-list"></div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="section-heading"><div><p class="eyebrow">SEQUENCED EVENT LOG</p><h2>Live activity</h2></div><button id="refresh-button" type="button" class="secondary">Refresh</button></div>
+        <ol id="events" class="timeline"></ol>
+      </section>
+    </section>
+  </main>
+  <footer>Static analysis is advisory. It never executes project code or modifies source files.</footer>
+</body>
+</html>

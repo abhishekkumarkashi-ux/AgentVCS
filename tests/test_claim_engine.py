@@ -57,6 +57,7 @@ def test_sqlite_wal_and_foreign_keys_are_enabled(ledger):
         "002_phase2_coordination",
         "003_project_members",
         "004_phase3_webhooks",
+        "005_phase4_analysis",
     ]
 
 

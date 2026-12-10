@@ -133,7 +133,7 @@ def _run_cli_error(
     )
 
 
-def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_path):
+def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_path, monkeypatch):
     database = tmp_path / "mcp-ledger.db"
     application = create_app(str(database))
     service = application.state.service
@@ -143,6 +143,18 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
     project = service.create_project(ProjectCreate(name="mcp-demo"), _admin["id"])
     service.add_project_member(project.id, _human_a["id"], _admin["id"])
     service.add_project_member(project.id, _human_b["id"], _admin["id"])
+    repository_root = tmp_path / "repositories"
+    checkout = repository_root / project.id
+    (checkout / "src").mkdir(parents=True)
+    (checkout / "src" / "auth.py").write_text(
+        "def get_current_user(token: str) -> User:\n    return token\n",
+        encoding="utf-8",
+    )
+    (checkout / "src" / "client.py").write_text(
+        "from .auth import get_current_user\n\ndef current_user(token: str):\n    return get_current_user(token)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENTVCS_REPOSITORIES_ROOT", str(repository_root))
     server, thread, base_url = _start_api(database)
     try:
         with httpx.Client(base_url=base_url, timeout=5) as api:
@@ -209,6 +221,10 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                         "log_decision",
                         "get_brief",
                         "heartbeat",
+                        "analyze_repository",
+                        "get_dependencies",
+                        "get_blast_radius",
+                        "get_contract_changes",
                     }
                     claim_tool = next(tool for tool in tools.tools if tool.name == "claim")
                     assert "agent_id" not in claim_tool.inputSchema["properties"]
@@ -263,6 +279,17 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                     assert claimed_b_elsewhere["result"]["status"] == "granted"
                     claim_b = claimed_b_elsewhere["result"]["claim_id"]
 
+                    baseline = await _call(agent_a, "analyze_repository")
+                    assert baseline["ok"]
+                    assert baseline["result"]["file_count"] == 2
+                    dependencies = await _call(
+                        agent_b,
+                        "get_dependencies",
+                        {"path": "src/client.py"},
+                    )
+                    assert dependencies["ok"]
+                    assert dependencies["result"]["dependencies"][0]["target_path"] == "src/auth.py"
+
                     contract = await _call(
                         agent_a,
                         "declare_interface_change",
@@ -314,6 +341,45 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                     assert "Path check: not available" in brief["result"]
                     assert "Recent interface changes" in brief["result"]
                     assert "Handle optional user" in brief["result"]
+
+                    (checkout / "src" / "auth.py").write_text(
+                        "def get_current_user(token: str, include_guest: bool) -> User:\n    return token\n",
+                        encoding="utf-8",
+                    )
+                    updated_analysis = await _call(agent_a, "analyze_repository")
+                    assert updated_analysis["ok"]
+                    assert any(
+                        change["breaking"]
+                        for change in updated_analysis["result"]["contract_changes"]
+                    )
+                    blast = await _call(
+                        agent_b,
+                        "get_blast_radius",
+                        {"changed_paths": ["src/auth.py"], "depth": 3},
+                    )
+                    assert blast["ok"]
+                    assert any(
+                        item["path"] == "src/client.py"
+                        for item in blast["result"]["affected_files"]
+                    )
+                    changes = await _call(agent_b, "get_contract_changes")
+                    assert changes["ok"]
+                    assert any(change["breaking"] for change in changes["result"]["changes"])
+                    analyzed_inbox = await _call(
+                        agent_b,
+                        "inbox",
+                        {"mark_read": False, "unread_only": False},
+                    )
+                    assert any(
+                        notice["kind"] == "interface_change_detected"
+                        for notice in analyzed_inbox["result"]["notices"]
+                    )
+                    updated_brief = await _call(
+                        agent_b,
+                        "get_brief",
+                        {"task": "Update auth caller", "paths": ["src/auth.py"]},
+                    )
+                    assert "Static dependency impact: src/client.py" in updated_brief["result"]
 
                     heartbeat = await _call(
                         agent_a,

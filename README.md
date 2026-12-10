@@ -12,8 +12,9 @@ protected-path approval, the REST API, a REST-backed CLI, and an ordered event l
 Phase 2 adds an authenticated MCP stdio adapter, coordination notices, interface
 change contracts, and project decisions. Phase 3 adds Git-aware verification,
 managed pre-commit hooks, GitHub Actions enforcement, signed GitHub webhooks, and
-branch reconciliation. Semantic impact analysis and the dashboard remain future
-phases.
+branch reconciliation. Phase 4 adds bounded Python AST analysis, incremental
+dependency graphs, interface snapshots and impact notices, authenticated REST/SSE,
+and a live coordination dashboard.
 
 ## Requirements and installation
 
@@ -46,6 +47,17 @@ avcs login
 The server uses `AGENTVCS_DATABASE_URL` (default `sqlite:///./agentvcs.db`). If the
 server and bootstrap command run from different directories, set the same database
 URL for both. `avcs init --database <path>` can also select the initial database.
+
+For static analysis, configure a server-owned checkout root and place each project's
+checkout directly under its project ID (for example
+`C:\agentvcs\repositories\p_<id>`). The API accepts no filesystem path from callers:
+
+```powershell
+$env:AGENTVCS_REPOSITORIES_ROOT = "C:\agentvcs\repositories"
+```
+
+Analysis reads bounded Python source files only. It stores hashes, extracted AST
+metadata, dependency graphs, and contract snapshots, not source text.
 
 ## CLI examples
 
@@ -94,8 +106,9 @@ python -m agentvcs_mcp.server
 ```
 
 The adapter exposes `get_ledger`, `claim`, `check`, `declare_interface_change`,
-`inbox`, `release`, `log_decision`, `get_brief`, and `heartbeat`. Project and agent
-identity are bound to the authenticated session at startup. See
+`inbox`, `release`, `log_decision`, `get_brief`, `heartbeat`, `analyze_repository`,
+`get_dependencies`, `get_blast_radius`, and `get_contract_changes`. Project and
+agent identity are bound to the authenticated session at startup. See
 [MCP integration documentation](docs/mcp.md) for VS Code Copilot and Claude Code
 configuration examples, tool behavior, the two-agent scenario, and limitations.
 The MCP stdio integration is verified with the official SDK client; a real
@@ -127,6 +140,26 @@ webhooks are available at `/webhooks/github`. See
 [Git integration documentation](docs/git-integration.md) for configuration,
 authentication, CI secret requirements, webhook setup, and limitations.
 
+## Dashboard and Phase 4 analysis
+
+Start the server with `AGENTVCS_REPOSITORIES_ROOT` set and serve the project's
+operator-managed checkout at `<root>\<project-id>`. Open
+`http://127.0.0.1:8000/dashboard`, then enter a project ID and bearer token. The
+dashboard uses authenticated REST calls and a replayable event-log stream; the token
+is held only in the page's memory. It displays claims, agents, notices, event
+activity, contract changes, and a dependency graph. Use **Analyze repository** to
+create a snapshot; analysis can also be started through MCP.
+
+```powershell
+$env:AGENTVCS_REPOSITORIES_ROOT = "C:\agentvcs\repositories"
+python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
+# Open http://127.0.0.1:8000/dashboard
+```
+
+See [Phase 4 analysis documentation](docs/phase4-analysis.md) for API routes,
+checkout setup, notifications, SSE replay, analysis limits, and static-analysis
+limitations.
+
 ## REST API
 
 Interactive OpenAPI documentation is available at `/docs`.
@@ -155,6 +188,15 @@ Interactive OpenAPI documentation is available at `/docs`.
 | `POST` | `/decisions` | Record an attributed project decision |
 | `GET` | `/events?project_id=...&since=0` | Replay project events in sequence order |
 | `POST` | `/webhooks/github` | Process HMAC-authenticated GitHub push, PR, and delete events |
+| `POST` | `/analysis` | Analyze the configured project checkout and save a snapshot |
+| `GET` | `/analysis/graph` | Retrieve the latest file/symbol dependency graph |
+| `GET` | `/analysis/dependencies` | Inspect direct imports and importers of one file |
+| `GET` | `/analysis/contracts` | Retrieve current contract changes and snapshot history |
+| `GET` | `/analysis/contracts/inspect` | Inspect the current public symbols for a file or symbol |
+| `POST` | `/analysis/blast-radius` | Calculate direct/transitive impacts and active claim owners |
+| `GET` | `/dashboard/overview` | Retrieve project-scoped dashboard data |
+| `GET` | `/dashboard/activity` | Retrieve sequenced project activity |
+| `GET` | `/stream` | Authenticated event-log SSE stream with replay cursor |
 
 All endpoints other than `/healthz` and `/webhooks/github` require
 `Authorization: Bearer <token>`. The webhook endpoint requires a valid
@@ -181,7 +223,9 @@ All endpoints other than `/healthz` and `/webhooks/github` require
 SQLite runs in WAL mode with foreign keys enabled. Schema initialization and ordered migrations live in
 `server/storage/migrations/`. Claim checks, expiration sweeps, claim rows, notices,
 and corresponding events are committed together under `BEGIN IMMEDIATE`. Migration
-004 adds durable webhook delivery IDs and body digests for deduplication.
+004 adds durable webhook delivery IDs and body digests for deduplication. Migration
+005 adds incremental Python analysis cache, dependency/contract snapshots, and
+notification deduplication records.
 
 Run the unit, API, CLI, and concurrency tests:
 
@@ -191,9 +235,13 @@ python -m pytest
 
 ## Current limitations
 
-SQLite remains the only database backend; SSE and semantic interface blast-radius
-analysis are not implemented. GitHub Actions cannot access repository secrets in
-ordinary fork pull-request workflows, and AgentVCS does not yet map GitHub actors to
-human identities automatically. Python 3.12 CI and real Claude Code/Copilot GUI
-connections require external verification. For a shared deployment, run the server
-against a persistent database volume and distribute human tokens securely.
+Static analysis is Python-only and cannot resolve runtime-generated imports,
+dynamic dispatch, or prove that a statically visible import executes. Repository
+checkouts are operator-managed under a configured server root; webhooks do not
+automatically clone or refresh them. Analysis is bounded to 5,000 Python files,
+1 MB per file, and 50 MB of source text per run. GitHub Actions cannot access
+repository secrets in ordinary fork pull-request workflows, and AgentVCS does not
+yet map GitHub actors to human identities automatically. Python 3.12 CI and real
+Claude Code/Copilot GUI connections require external verification. For a shared
+deployment, run the server against a persistent database volume and distribute
+human tokens securely.

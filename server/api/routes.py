@@ -1,13 +1,25 @@
 """Thin REST adapters for project, agent, claim, and event services."""
 
+import asyncio
+import json
 import os
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
+from server.analysis.service import AnalysisService
+from server.config import repository_checkout_path
 from server.models.schemas import (
+    AnalysisGraphRead,
+    AnalysisRequest,
+    AnalysisRunRead,
+    BlastRadiusRead,
+    BlastRadiusRequest,
     AgentCreate,
     AgentRead,
     ClaimCheck,
@@ -32,6 +44,9 @@ from server.models.schemas import (
     ReleaseRequest,
     ReleaseResult,
     NoticeRead,
+    ContractChangesRead,
+    ContractInspectionRead,
+    DashboardOverviewRead,
 )
 from server.integrations.github import GitHubWebhookError, parse_github_delivery
 from server.services.core import (
@@ -46,10 +61,17 @@ from server.services.core import (
 
 router = APIRouter()
 bearer_scheme = HTTPBearer(auto_error=False)
+templates = Jinja2Templates(
+    directory=str(Path(__file__).resolve().parents[2] / "web" / "templates")
+)
 
 
 def get_service(request: Request) -> CoreService:
     return request.app.state.service
+
+
+def get_analysis_service(request: Request) -> AnalysisService:
+    return request.app.state.analysis_service
 
 
 def current_human(
@@ -87,6 +109,227 @@ def raise_http_error(error: AgentVCSError) -> None:
 @router.get("/healthz")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
+def dashboard_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request=request,
+        name="dashboard.html",
+        context={},
+    )
+
+
+@router.post("/analysis", response_model=AnalysisRunRead)
+async def analyze_repository(
+    body: AnalysisRequest,
+    service: CoreService = Depends(get_service),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> AnalysisRunRead:
+    try:
+        service.list_claims(body.project_id, human_id=human["id"])
+        root = repository_checkout_path(body.project_id)
+        result = await run_in_threadpool(
+            analysis.analyze_project,
+            body.project_id,
+            human["id"],
+            root,
+            body.exclusions,
+        )
+        return AnalysisRunRead(**result)
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except RuntimeError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="configured checkout for this project does not exist",
+        ) from error
+    except (ValueError, OSError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(error),
+        ) from error
+
+
+@router.get("/analysis/graph", response_model=AnalysisGraphRead)
+def dependency_graph(
+    project_id: str = Query(min_length=1, max_length=200),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> AnalysisGraphRead:
+    try:
+        return AnalysisGraphRead(**analysis.get_graph(project_id, human["id"]))
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+
+@router.get("/analysis/dependencies")
+def file_dependencies(
+    project_id: str = Query(min_length=1, max_length=200),
+    path: str = Query(min_length=1, max_length=1000),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> dict:
+    try:
+        return analysis.get_file_dependencies(project_id, human["id"], path)
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+
+
+@router.get("/analysis/contracts", response_model=ContractChangesRead)
+def analysis_contract_changes(
+    project_id: str = Query(min_length=1, max_length=200),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> ContractChangesRead:
+    try:
+        return ContractChangesRead(
+            **analysis.get_contract_changes(project_id, human["id"])
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+
+@router.get("/analysis/contracts/inspect", response_model=ContractInspectionRead)
+def inspect_analysis_contract(
+    project_id: str = Query(min_length=1, max_length=200),
+    target: str = Query(min_length=1, max_length=1000),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> ContractInspectionRead:
+    try:
+        return ContractInspectionRead(
+            **analysis.inspect_contract(project_id, human["id"], target)
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+
+
+@router.post("/analysis/blast-radius", response_model=BlastRadiusRead)
+def analysis_blast_radius(
+    body: BlastRadiusRequest,
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> BlastRadiusRead:
+    try:
+        return BlastRadiusRead(
+            **analysis.calculate_blast_radius(
+                body.project_id,
+                human["id"],
+                body.changed_paths,
+                body.depth,
+            )
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+
+
+@router.get("/dashboard/overview", response_model=DashboardOverviewRead)
+def dashboard_overview(
+    project_id: str = Query(min_length=1, max_length=200),
+    service: CoreService = Depends(get_service),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> DashboardOverviewRead:
+    try:
+        return DashboardOverviewRead(
+            **analysis.dashboard_overview(project_id, human["id"], service)
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+
+@router.get("/dashboard/activity")
+def dashboard_activity(
+    project_id: str = Query(min_length=1, max_length=200),
+    limit: int = Query(default=100, ge=1, le=500),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> list[dict]:
+    try:
+        return analysis.dashboard_activity(project_id, human["id"], limit)
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.get("/stream")
+async def event_stream(
+    request: Request,
+    project_id: str = Query(min_length=1, max_length=200),
+    since: int = Query(default=0, ge=0),
+    service: CoreService = Depends(get_service),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> StreamingResponse:
+    last_event_id = request.headers.get("last-event-id")
+    if last_event_id is not None:
+        try:
+            since = int(last_event_id)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="Last-Event-ID must be an integer") from error
+        if since < 0:
+            raise HTTPException(status_code=400, detail="Last-Event-ID must be non-negative")
+    try:
+        await run_in_threadpool(
+            service.list_events,
+            project_id,
+            since,
+            1,
+            human_id=human["id"],
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+    async def stream():
+        cursor = since
+        while not await request.is_disconnected():
+            try:
+                events = await run_in_threadpool(
+                    service.list_events,
+                    project_id,
+                    cursor,
+                    200,
+                    human_id=human["id"],
+                )
+            except AgentVCSError:
+                yield "event: access-revoked\ndata: {}\n\n"
+                break
+            for event in events:
+                cursor = event.seq
+                payload = event.model_dump(mode="json")
+                payload["payload"] = analysis.sanitize_dashboard_value(payload["payload"])
+                yield (
+                    f"id: {event.seq}\n"
+                    f"event: {event.type}\n"
+                    f"data: {json.dumps(payload, separators=(',', ':'))}\n\n"
+                )
+            if not events:
+                yield ": keep-alive\n\n"
+            await asyncio.sleep(1)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @router.post("/webhooks/github", status_code=status.HTTP_202_ACCEPTED)

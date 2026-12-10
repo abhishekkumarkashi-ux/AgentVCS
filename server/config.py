@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 
 
 def database_path() -> str:
@@ -23,3 +24,22 @@ def server_host() -> str:
 
 def server_port() -> int:
     return int(os.environ.get("AGENTVCS_PORT", "8000"))
+
+
+def repository_checkout_path(project_id: str) -> Path:
+    """Resolve the operator-managed checkout for one project without accepting paths."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", project_id):
+        raise ValueError("invalid project identifier")
+    configured_root = os.environ.get("AGENTVCS_REPOSITORIES_ROOT")
+    if not configured_root:
+        raise RuntimeError("repository analysis is not configured on this server")
+    root = Path(configured_root).expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise RuntimeError("configured repository root is not a directory")
+    candidate = root / project_id
+    if candidate.is_symlink():
+        raise ValueError("project checkout must not be a symbolic link")
+    checkout = candidate.resolve(strict=True)
+    if checkout.parent != root or not checkout.is_dir():
+        raise ValueError("project checkout is outside the configured repository root")
+    return checkout

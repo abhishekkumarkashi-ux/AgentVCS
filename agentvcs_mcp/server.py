@@ -10,6 +10,8 @@ from agentvcs_mcp.config import MCPSettings, load_config
 from cli.client import LedgerClient, LedgerClientError
 from server.models.schemas import (
     AgentCreate,
+    AnalysisRequest,
+    BlastRadiusRequest,
     ClaimCheck,
     ClaimCreate,
     ContractCreate,
@@ -316,6 +318,42 @@ def create_server(
                 )
             )
             lines.append("Impact and claim information is advisory; confirm before editing.")
+            analysis_contracts = api.request(
+                "GET",
+                "/analysis/contracts",
+                params={"project_id": settings.project_id},
+            )
+            latest_changes = analysis_contracts.get("changes", [])
+            lines.append(
+                "Analyzed contract changes: "
+                + (
+                    "; ".join(
+                        f"{change['path']}::{change['symbol']} ({change['kind']})"
+                        for change in latest_changes[:5]
+                    )
+                    or "none detected in the latest analysis"
+                )
+            )
+            if requested_paths:
+                impact = api.request(
+                    "POST",
+                    "/analysis/blast-radius",
+                    json=BlastRadiusRequest(
+                        project_id=settings.project_id,
+                        changed_paths=requested_paths,
+                    ).model_dump(mode="json"),
+                )
+                lines.append(
+                    "Static dependency impact: "
+                    + (
+                        "; ".join(
+                            f"{item['path']} ({item['kind']}, depth {item['distance']})"
+                            for item in impact["affected_files"][:8]
+                        )
+                        or "no analyzed dependents found"
+                    )
+                    + f"; snapshot={impact['snapshot_id'] or 'not analyzed'}"
+                )
             return "\n".join(lines)
 
         return safe_tool(build_brief)
@@ -337,6 +375,59 @@ def create_server(
             )
 
         return safe_tool(renew)
+
+    @mcp.tool()
+    def analyze_repository(exclusions: list[str] | None = None) -> dict[str, Any]:
+        """Analyze the configured project checkout without executing its source files."""
+        return safe_tool(
+            lambda: api.request(
+                "POST",
+                "/analysis",
+                json=AnalysisRequest(
+                    project_id=settings.project_id,
+                    exclusions=exclusions or [],
+                ).model_dump(mode="json"),
+            )
+        )
+
+    @mcp.tool()
+    def get_dependencies(path: str) -> dict[str, Any]:
+        """Read direct module imports and importers from the latest analysis."""
+        return safe_tool(
+            lambda: api.request(
+                "GET",
+                "/analysis/dependencies",
+                params={"project_id": settings.project_id, "path": normalize_path(path)},
+            )
+        )
+
+    @mcp.tool()
+    def get_blast_radius(changed_paths: list[str], depth: int = 5) -> dict[str, Any]:
+        """Calculate direct and transitive possible impact from changed paths."""
+        def calculate():
+            body = BlastRadiusRequest(
+                project_id=settings.project_id,
+                changed_paths=changed_paths,
+                depth=depth,
+            )
+            return api.request(
+                "POST",
+                "/analysis/blast-radius",
+                json=body.model_dump(mode="json"),
+            )
+
+        return safe_tool(calculate)
+
+    @mcp.tool()
+    def get_contract_changes() -> dict[str, Any]:
+        """Read the latest static public-interface changes and snapshot history."""
+        return safe_tool(
+            lambda: api.request(
+                "GET",
+                "/analysis/contracts",
+                params={"project_id": settings.project_id},
+            )
+        )
 
     return mcp, api, agent_id
 

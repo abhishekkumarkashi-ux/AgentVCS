@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from server.analysis.graph import blast_radius
 from server.models.schemas import (
     AgentCreate,
     AgentRead,
@@ -433,19 +434,63 @@ class CoreService:
                     raise ConflictError("a contract must reference an active claim")
                 intent = claim["intent"]
 
-            affected = connection.execute(
-                """SELECT DISTINCT a.id FROM agents a
-                   JOIN claims c ON c.agent_id = a.id AND c.status = 'active'
-                   WHERE a.project_id = ? AND a.id != ?
-                   ORDER BY a.id""",
-                (request.project_id, request.agent_id),
-            ).fetchall()
-            affected_agents = [row["id"] for row in affected]
+            impact_files: list[dict[str, Any]] = []
+            changed_paths: list[str] = []
+            analysis_run = connection.execute(
+                """SELECT graph_json FROM analysis_runs
+                   WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                (request.project_id,),
+            ).fetchone()
+            if analysis_run is not None:
+                graph = json.loads(analysis_run["graph_json"])
+                for node in graph["nodes"]:
+                    if node["kind"] == "file" and (
+                        node["path"] == request.target or node["module"] == request.target
+                    ):
+                        changed_paths.append(node["path"])
+                    elif node.get("name") in {request.target, request.target.rsplit(".", 1)[-1]}:
+                        changed_paths.append(node["path"])
+                changed_paths = sorted(set(changed_paths))
+                if changed_paths:
+                    impact_files = blast_radius(graph, changed_paths)["affected_files"]
+
+            if changed_paths:
+                relevant_paths = changed_paths + [item["path"] for item in impact_files]
+                claim_rows = connection.execute(
+                    """SELECT DISTINCT a.id AS agent_id, cp.path AS claim_path
+                       FROM claims c
+                       JOIN agents a ON a.id = c.agent_id
+                       JOIN claim_paths cp ON cp.claim_id = c.id
+                       WHERE c.project_id = ? AND c.status = 'active' AND a.id != ?""",
+                    (request.project_id, request.agent_id),
+                ).fetchall()
+                affected_agents = sorted(
+                    {
+                        row["agent_id"]
+                        for row in claim_rows
+                        if any(paths_overlap(path, row["claim_path"]) for path in relevant_paths)
+                    }
+                )
+                analysis_complete = True
+                impact_description = "Potential affected files were resolved from the latest static dependency graph."
+                affected_files = [item["path"] for item in impact_files]
+            else:
+                affected = connection.execute(
+                    """SELECT DISTINCT a.id FROM agents a
+                       JOIN claims c ON c.agent_id = a.id AND c.status = 'active'
+                       WHERE a.project_id = ? AND a.id != ?
+                       ORDER BY a.id""",
+                    (request.project_id, request.agent_id),
+                ).fetchall()
+                affected_agents = [row["id"] for row in affected]
+                analysis_complete = False
+                impact_description = "Potential impact is unverified; no matching analyzed target is available."
+                affected_files = []
             likely_impact: dict[str, Any] = {
-                "analysis_complete": False,
-                "description": "Potential impact is unverified; detailed dependency analysis is planned for Phase 4.",
+                "analysis_complete": analysis_complete,
+                "description": impact_description,
                 "affected_agents": affected_agents,
-                "affected_files": [],
+                "affected_files": affected_files,
             }
             connection.execute(
                 """INSERT INTO contracts (
@@ -498,7 +543,11 @@ class CoreService:
                         "after": request.after,
                         "expected_impact": request.expected_impact,
                         "author_intent": intent,
-                        "analysis_complete": False,
+                        "analysis_complete": analysis_complete,
+                        "changed_files": changed_paths,
+                        "affected_files": affected_files,
+                        "reason": impact_description,
+                        "severity": "medium",
                     },
                     now_text,
                 )
@@ -1482,8 +1531,8 @@ class CoreService:
         )
         return int(cursor.lastrowid)
 
+    @staticmethod
     def _create_notice(
-        self,
         connection: Transaction,
         project_id: str,
         target_agent: str,
@@ -1496,7 +1545,7 @@ class CoreService:
                VALUES (?, ?, ?, ?, ?, ?)""",
             (new_id("n"), project_id, target_agent, kind, json.dumps(payload, sort_keys=True), event_time),
         )
-        self._append_event(
+        CoreService._append_event(
             connection,
             project_id,
             "notice.created",

@@ -301,3 +301,84 @@ class LedgerRead(BaseModel):
     contracts: list[ContractRead]
     decisions: list[DecisionRead]
     recent_events: list[EventRead]
+
+
+class AnalysisRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=200)
+    exclusions: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("exclusions")
+    @classmethod
+    def validate_exclusions(cls, exclusions: list[str]) -> list[str]:
+        if any(not pattern or len(pattern) > 1000 for pattern in exclusions):
+            raise ValueError("each exclusion must contain 1 to 1000 characters")
+        return exclusions
+
+
+class BlastRadiusRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=200)
+    changed_paths: list[str] = Field(min_length=1, max_length=500)
+    depth: int = Field(default=5, ge=1, le=20)
+
+    @field_validator("changed_paths")
+    @classmethod
+    def validate_changed_paths(cls, paths: list[str]) -> list[str]:
+        normalized = [normalize_path(path) for path in paths]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("changed_paths must not contain duplicates after normalization")
+        return normalized
+
+
+class AnalysisRunRead(BaseModel):
+    snapshot_id: str
+    project_id: str
+    created_at: datetime
+    file_count: int
+    parsed_count: int
+    reused_count: int
+    deleted_files: list[str]
+    warnings: list[dict[str, Any]] = Field(default_factory=list)
+    graph: dict[str, Any]
+    contract_changes: list[dict[str, Any]]
+
+
+class AnalysisGraphRead(BaseModel):
+    snapshot_id: str | None
+    nodes: list[dict[str, Any]]
+    edges: list[dict[str, Any]]
+    truncated: bool = False
+
+
+class ContractChangesRead(BaseModel):
+    snapshot_id: str | None
+    changes: list[dict[str, Any]]
+    history: list[dict[str, Any]]
+
+
+class ContractInspectionRead(BaseModel):
+    snapshot_id: str | None
+    target: str
+    contracts: list[dict[str, Any]]
+    dependents: list[dict[str, Any]]
+
+
+class BlastRadiusRead(BaseModel):
+    snapshot_id: str | None
+    truncated: bool = False
+    changed_files: list[str]
+    affected_files: list[dict[str, Any]]
+    affected_agents: list[str]
+    agent_claims: list[dict[str, Any]]
+    depth: int
+    confidence_note: str
+
+
+class DashboardOverviewRead(BaseModel):
+    project: ProjectRead
+    active_agents: int
+    agents: list[dict[str, Any]]
+    claims: list[ClaimRead]
+    inbox: list[NoticeRead]
+    events: list[EventRead]
+    analysis: dict[str, Any] | None
+    coordination_status: str

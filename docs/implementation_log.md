@@ -149,3 +149,28 @@ unverified.
   on this host. The GitHub Actions workflow is validated locally as YAML/configuration,
   not run on GitHub. No real GitHub webhook delivery or hosted AI-client connection
   was available for end-to-end testing.
+
+## Phase 4 — Static analysis and dashboard
+
+**Status:** Implemented and locally tested; Python 3.12 and remote CI execution remain
+unverified.
+
+- Added bounded, non-executing Python AST analysis, incremental content-hash caching,
+  dependency graphs, cycle-safe blast-radius reports, public-contract snapshots, and
+  contract-change notices. Scans reject direct checkout symlinks, skip nested symlinks,
+  enforce file/source/graph limits, and do not persist source text.
+- Added authenticated analysis and dashboard APIs, an event-log-backed SSE stream,
+  and a dashboard for project activity, dependency/impact views, and contract notices.
+  Dashboard and stream payloads redact credential-like fields and sanitize embedded
+  repository URLs.
+- Added MCP tools for repository analysis, dependencies, blast radius, and contract
+  changes; `get_brief` includes analysis context while preserving its existing string
+  response shape.
+- Added migration 005 and documented analysis limits, endpoints, and design in the
+  README, architecture/decision/MCP docs, and `docs/phase4-analysis.md`.
+- **Validation:** The complete pytest suite passes **75 tests** under Python 3.13.7.
+  Focused analysis and MCP stdio tests pass (10 tests); Python compileall,
+  `git diff --check`, and dashboard JavaScript syntax validation pass.
+- **Limitations:** The project requires Python 3.12, which is not installed on this
+  host. Python 3.12 CI, hosted dashboard operation, and real MCP client UI connections
+  remain unverified.

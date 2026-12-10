@@ -72,6 +72,10 @@ No tool accepts a project ID or agent ID.
 | `log_decision` | `title`, `description`, `reasoning`, optional `related_files` | Persist an attributed, timestamped project decision |
 | `get_brief` | `task`, optional `paths` | Generate a deterministic brief with claims, path conflicts, contracts, notices, and decisions |
 | `heartbeat` | `claim_id`, optional `lease_seconds` | Explicitly renew this agent's active claim lease |
+| `analyze_repository` | optional `exclusions` | Analyze the operator-configured checkout and persist a static snapshot |
+| `get_dependencies` | `path` | Read a file's imports and direct importers from the latest graph |
+| `get_blast_radius` | `changed_paths`, optional `depth` | Calculate direct and transitive possible impact |
+| `get_contract_changes` | none | Read analyzed public-interface changes and snapshot history |
 
 Tool results use an `{ "ok": true, "result": ... }` shape. Expected validation,
 authentication, and API errors return `{ "ok": false, "error": ... }` without ending
@@ -79,10 +83,11 @@ the MCP process. Exclusive/exclusive overlaps remain contested; mixed-mode claim
 results keep the Phase 1 warning semantics.
 
 The inbox provides notices and event-log updates; it is not a general-purpose chat
-or arbitrary message channel. The interface-change impact is currently advisory.
-Phase 2 notifies agents with
-active claims in the same project; it does not claim semantic dependency analysis.
-Precise Python AST/grep blast-radius analysis is Phase 4 work.
+or arbitrary message channel. Contract and dependency impact remains advisory.
+Without a matching analyzed target, manually declared contracts retain the earlier
+project-wide active-claim notification behavior. Static analysis narrows notifications
+to agents with active claims on changed or potentially affected files; it cannot
+prove runtime behavior.
 
 ## Lease behavior
 
