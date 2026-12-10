@@ -25,15 +25,25 @@
 - **Prompt-Injection Trust Boundary:** Situational briefs segregate project- and agent-authored prose into a labeled untrusted JSON block (`content_trust: "untrusted_project_text"`) with explicit `content_safety` metadata.
 - **Container Hardening:** Non-root UID/GID `10001`, `chmod 700 /data`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback binding by default.
 
-## Audit Findings Summary (Phase 7)
+## Audit Findings Summary (Phases 7–8)
 
 - **Fixed in Phase 7:**
   - Added multi-token lifecycle (`human_tokens`), rotation, revocation, `auth_audit_events`, and trusted local `avcs admin recover-token`.
   - Added `AGENTVCS_DATABASE_PATH`/`AGENTVCS_DATABASE_URL` conflict diagnostics (`avcs db info`).
   - Eliminated `OSError` path disclosure on `/analysis` and `/intelligence/merge-forecasts`, added global unhandled 500 handler, added security headers + `/dashboard` CSP + `AGENTVCS_DISABLE_DOCS`, and applied credential sanitization on `/events`.
   - Hardened `Dockerfile` and `compose.yaml` (`read_only`, `cap_drop: ALL`, `no-new-privileges`, `/readyz` healthcheck).
+- **Phase 8 Security Review Findings:**
+
+| ID | Severity | Component | Reproduction & Impact | Recommended Fix | Status | Test Evidence |
+|---|---|---|---|---|---|---|
+| `P8-S01` | Low/Medium | `agentvcs_mcp/config.py` (`MCPSettings.validate_server_url`) | Passing `AGENTVCS_SERVER_URL=https://user:secret@host` bypassed URL credential rejection and appeared in MCP diagnostic metadata. | Parse with `urlsplit` and reject URLs missing hostname or containing embedded username/password. | **Fixed** | `tests/test_security_hardening.py::test_mcp_config_rejects_embedded_credentials_in_server_url` |
+| `P8-S02` | Medium | `server/storage/sqlite_repo.py` (`SQLiteRepository.initialize`) | On POSIX hosts, newly created SQLite files inherited process umask (`0o644`), potentially exposing metadata/token hashes to local host users. | Restrict owner-owned SQLite DB files to `0o600` on POSIX (`os.name == "posix"`). | **Fixed** | `tests/test_security_hardening.py::test_sqlite_db_file_permissions_restricted_on_posix` (verified on Linux container) |
+| `P8-S03` | Low | `server/storage/backup.py` on Windows | `os.chmod(..., 0o600)` does not restrict Windows NTFS ACLs the way `icacls` does. | Store backups in an operator-restricted directory on Windows; use `0o600` on POSIX. | **Documented** | Manual verification + `BACKUP_RESTORE.md` |
+| `P8-S04` | Info/Op | `server/main.py` CORS & TLS | No `CORSMiddleware` is installed (same-origin browser default). No built-in TLS termination or HTTP rate limiting. | Place TLS, reverse-proxy auth boundary, and rate limiting in front of non-loopback deployments. | **Documented** | `DEPLOYMENT.md` & `SECURITY.md` |
+
+- **Dependency Vulnerability Scan (Phase 8):** Ran `pip-audit` in an isolated virtual environment against the frozen `.venv312` runtime dependency list: **No known vulnerabilities found**.
 - **Documented Medium/Operational Limitations (Not Claimed Resolved In-App):**
   - No built-in TLS termination or rate-limiting middleware: deploy behind a reverse proxy with TLS (or Tailscale) and network access controls for non-loopback use.
   - Self-reported CLI verification results (`/intelligence/verification`) are authenticated to the agent owner, not independently re-verified server-side.
   - GitHub Actions PR verification does not automatically map GitHub PR actors to separate AgentVCS human identities; fork PRs do not receive repository secrets.
-  - No formal third-party penetration test or external dependency CVE scan was performed in this workspace.
+  - This internal security review and `pip-audit` check are **not** an independent third-party penetration test.
