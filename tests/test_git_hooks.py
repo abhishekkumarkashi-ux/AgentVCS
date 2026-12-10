@@ -174,6 +174,7 @@ def test_precommit_blocks_other_owner_then_passes_after_transfer(tmp_path, live_
         "#!/bin/sh\nprintf 'original hook ran\\n' >> \"$AGENTVCS_TEST_HOOK_MARKER\"\n",
         encoding="utf-8",
     )
+    existing_hook_path.chmod(0o755)
     install_precommit(GitRepository.discover(repository_path))
     source.write_text("value = 2\n", encoding="utf-8")
     (repository_path / "docs").mkdir()

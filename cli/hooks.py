@@ -15,7 +15,7 @@ _MANAGED_HOOK = """#!/bin/sh
 # AgentVCS managed pre-commit hook v1
 hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 user_hook="$hook_dir/pre-commit.agentvcs-user"
-if [ -f "$user_hook" ]; then
+if [ -x "$user_hook" ]; then
     "$user_hook" "$@"
     user_status=$?
     if [ "$user_status" -ne 0 ]; then
