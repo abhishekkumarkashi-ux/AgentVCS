@@ -23,6 +23,7 @@ from server.storage.backup import (
     verify_sqlite_backup,
 )
 from server.storage.sqlite_repo import SQLiteRepository
+from server.version import __version__
 from cli.verification import verify_repository
 
 app = typer.Typer(help="Coordinate AI coding agents through the AgentVCS ledger.")
@@ -44,6 +45,28 @@ app.add_typer(db_app, name="db")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(git_app, name="git")
 app.add_typer(hooks_app, name="hooks")
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"avcs {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main_callback(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            "-V",
+            callback=_version_callback,
+            is_eager=True,
+            help="Show the AgentVCS version and exit.",
+        ),
+    ] = False,
+) -> None:
+    """AgentVCS command-line interface."""
 
 
 def _client() -> LedgerClient:

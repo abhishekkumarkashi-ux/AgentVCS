@@ -27,6 +27,7 @@ from server.models.schemas import (
     SituationalBriefRequest,
 )
 from server.services.paths import normalize_path
+from server.version import __version__
 
 
 def create_server(
@@ -451,6 +452,11 @@ def diagnose_mcp(settings: MCPSettings | None = None) -> dict[str, Any]:
 
 def run(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="AgentVCS MCP stdio server")
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"avcs-mcp {__version__}",
+    )
     parser.add_argument(
         "--check",
         action="store_true",

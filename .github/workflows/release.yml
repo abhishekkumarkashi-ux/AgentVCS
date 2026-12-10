@@ -6,7 +6,7 @@ on:
       release_tag:
         description: Release candidate tag or version label to verify
         required: false
-        default: "0.1.0-rc1"
+        default: "0.1.0"
         type: string
 
 permissions:
@@ -23,13 +23,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
       - name: Install build and test tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]" build
+          python -m pip install -e ".[dev,release]"
           python -m pip check
       - name: Compile and validate assets
         run: |
@@ -40,11 +37,20 @@ jobs:
         run: |
           python -m pytest -o addopts="" -q
           python -m pytest -q demo/sample_project/tests
-      - name: Build distribution archives
+      - name: Build and validate distribution archives
         run: |
           python -m build
+          twine check dist/*
           sha256sum dist/* > dist/SHA256SUMS.txt
           cat dist/SHA256SUMS.txt
+      - name: Verify clean wheel installation in isolated venv
+        run: |
+          python -m venv /tmp/wheel-test-venv
+          /tmp/wheel-test-venv/bin/python -m pip install --upgrade pip
+          /tmp/wheel-test-venv/bin/python -m pip install dist/*.whl
+          /tmp/wheel-test-venv/bin/avcs --version
+          /tmp/wheel-test-venv/bin/avcs-mcp --version
+          (cd /tmp && /tmp/wheel-test-venv/bin/avcs db info --database /tmp/wheel-smoke.db)
       - name: Build Docker image
         run: docker build -t "agentvcs:${{ inputs.release_tag }}" .
       - name: Upload release candidate artifacts (no automatic publish)
