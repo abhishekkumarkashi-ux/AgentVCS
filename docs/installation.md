@@ -1,0 +1,160 @@
+# Installation Guide
+
+AgentVCS requires **Python 3.12** (`>=3.12,<3.13`), SQLite (bundled with Python), and **Git 2.38+** (recommended for `git merge-tree --write-tree`).
+
+---
+
+## A. Local Python Installation (From Wheel or Source)
+
+### 1. Create a clean Python 3.12 virtual environment
+
+```powershell
+# Windows PowerShell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python --version
+```
+
+```bash
+# Linux / macOS
+python3.12 -m venv .venv
+source .venv/bin/activate
+python --version
+```
+
+### 2. Install AgentVCS
+
+From a built wheel:
+
+```powershell
+python -m pip install --upgrade pip
+python -m pip install dist\agentvcs-0.1.0-py3-none-any.whl
+```
+
+Or from a local source checkout:
+
+```powershell
+python -m pip install --upgrade pip
+python -m pip install .
+```
+
+Verify the installed entry points:
+
+```powershell
+avcs --version
+avcs-mcp --version
+```
+
+### 3. Initialize database and administrator token
+
+```powershell
+$env:AGENTVCS_DATABASE_PATH = (Join-Path $PWD "agentvcs.db")
+avcs init --project-name chapter-project --human-name Administrator
+avcs db info
+```
+
+```bash
+export AGENTVCS_DATABASE_PATH="$PWD/agentvcs.db"
+avcs init --project-name chapter-project --human-name Administrator
+avcs db info
+```
+
+Record the printed `Project ID` and one-time `Administrator token`.
+
+### 4. Start the server and verify health
+
+```powershell
+$env:AGENTVCS_TOKEN = "<administrator token>"
+$env:AGENTVCS_SERVER_URL = "http://127.0.0.1:8000"
+python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
+```
+
+In a second terminal (with `AGENTVCS_SERVER_URL` and `AGENTVCS_TOKEN` exported):
+
+```powershell
+avcs login
+# Windows PowerShell:
+Invoke-RestMethod http://127.0.0.1:8000/healthz
+Invoke-RestMethod http://127.0.0.1:8000/readyz
+# Linux:
+# curl -fsS http://127.0.0.1:8000/healthz && curl -fsS http://127.0.0.1:8000/readyz
+```
+
+### 5. Register a project and agent
+
+```powershell
+avcs project register --name backend-service
+avcs agent register --project-id <project-id> --tool codex --label backend
+```
+
+---
+
+## B. Docker Installation
+
+### Prerequisites
+
+- Docker Engine `29+` and Docker Compose v2/v5 (verified locally on Docker `29.10.1`, Compose `v5.8.1`).
+
+### 1. Start the hardened Compose stack
+
+```powershell
+docker compose up --build -d
+docker compose ps
+```
+
+`compose.yaml` binds `127.0.0.1:8000:8000`, mounts persistent volume `agentvcs-data` at `/data`, sets `AGENTVCS_DATABASE_PATH=/data/agentvcs.db`, runs as UID/GID `10001`, drops all Linux capabilities, enables `read_only: true` with `/tmp` `tmpfs`, and probes `/readyz`.
+
+### 2. Initialize the container database
+
+Run `avcs init` inside the container so `/data/agentvcs.db` is initialized on the persistent volume:
+
+```powershell
+docker compose exec agentvcs avcs init --project-name prod-project --human-name ProdAdmin
+docker compose exec agentvcs avcs db info
+```
+
+### 3. Verify health and connect host CLI
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/readyz
+$env:AGENTVCS_SERVER_URL = "http://127.0.0.1:8000"
+$env:AGENTVCS_TOKEN = "<administrator token>"
+avcs login
+```
+
+### 4. Backup, restore, stop, and restart
+
+```powershell
+# Online SQLite backup inside the container volume:
+docker compose exec agentvcs avcs db backup
+
+# Safe restart (preserves agentvcs-data volume):
+docker compose stop
+docker compose start
+Invoke-RestMethod http://127.0.0.1:8000/readyz
+```
+
+For full restore steps, see [BACKUP_RESTORE.md](../BACKUP_RESTORE.md). Never run `docker compose down -v` on a production database.
+
+---
+
+## C. Development Installation
+
+```powershell
+git clone https://github.com/abhishekkumarkashi-ux/AgentVCS.git
+cd AgentVCS
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev,release]"
+```
+
+Run tests, static checks, and the development server:
+
+```powershell
+python -m pip check
+python -m compileall -q server cli agentvcs_mcp web action demo tests
+node --check web/static/dashboard.js
+python -m pytest -v
+python -m pytest -v demo/sample_project/tests
+python -m uvicorn server.main:app --host 127.0.0.1 --port 8000 --reload
+```
