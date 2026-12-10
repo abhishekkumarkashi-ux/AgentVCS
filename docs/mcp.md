@@ -18,8 +18,9 @@ avoid shadowing the official SDK's `mcp` package.
 
 ## Install and start
 
-Use the project's Python 3.12 environment. The current development host has only
-Python 3.13.7; the 3.12 runtime remains to be validated there.
+Use the project's Python 3.12 environment. Phase 5 has been validated locally with
+Python 3.12.10 in `.venv312`; hosted CI and a GUI client session remain separate
+verification steps.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -76,6 +77,11 @@ No tool accepts a project ID or agent ID.
 | `get_dependencies` | `path` | Read a file's imports and direct importers from the latest graph |
 | `get_blast_radius` | `changed_paths`, optional `depth` | Calculate direct and transitive possible impact |
 | `get_contract_changes` | none | Read analyzed public-interface changes and snapshot history |
+| `forecast_merge` | `source_branch`, optional `target_branch` | Produce a read-only Git merge forecast for the configured checkout |
+| `get_agent_reliability` | optional `period_days` | Summarize weighted evidence for this bound agent |
+| `replay_events` | replay boundary options | Reconstruct historical state from the versioned event log |
+| `get_situational_brief` | `task`, optional `paths`, `detail_level` | Build a brief using the bound project and agent identity |
+| `get_coordination_risks` | none | List current claim and dependency risks |
 
 Tool results use an `{ "ok": true, "result": ... }` shape. Expected validation,
 authentication, and API errors return `{ "ok": false, "error": ... }` without ending
@@ -88,6 +94,13 @@ Without a matching analyzed target, manually declared contracts retain the earli
 project-wide active-claim notification behavior. Static analysis narrows notifications
 to agents with active claims on changed or potentially affected files; it cannot
 prove runtime behavior.
+
+The Phase 5 tools call the same authenticated intelligence routes as the dashboard.
+Merge forecasts use the operator-managed checkout and never perform a merge.
+Reliability scores summarize recorded evidence and are not judgments of intent or
+code quality. Event replay is bounded and labels its projection as historical.
+Existing `get_brief` keeps its string result and delegates to the detailed situational
+brief service.
 
 ## Lease behavior
 

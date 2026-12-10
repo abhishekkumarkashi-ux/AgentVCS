@@ -14,13 +14,14 @@ change contracts, and project decisions. Phase 3 adds Git-aware verification,
 managed pre-commit hooks, GitHub Actions enforcement, signed GitHub webhooks, and
 branch reconciliation. Phase 4 adds bounded Python AST analysis, incremental
 dependency graphs, interface snapshots and impact notices, authenticated REST/SSE,
-and a live coordination dashboard.
+and a live coordination dashboard. Phase 5 adds read-only merge forecasting,
+event-based reliability evidence, historical state replay, situational briefs, and
+dashboard coordination risks.
 
 ## Requirements and installation
 
-Python 3.12 is required by the project brief. This workspace has Python 3.13.7 but no
-Python 3.12 interpreter; tests were executed with 3.13, so 3.12 runtime validation
-remains outstanding. SQLite is included with Python. Git 2.38 or newer is
+Python 3.12 is required by the project brief. The Phase 5 implementation was tested
+with Python 3.12.10 in `.venv312`. SQLite is included with Python. Git 2.38 or newer is
 recommended for branch merge analysis; Git is required for Phase 3 verification and
 hook commands.
 
@@ -107,8 +108,10 @@ python -m agentvcs_mcp.server
 
 The adapter exposes `get_ledger`, `claim`, `check`, `declare_interface_change`,
 `inbox`, `release`, `log_decision`, `get_brief`, `heartbeat`, `analyze_repository`,
-`get_dependencies`, `get_blast_radius`, and `get_contract_changes`. Project and
-agent identity are bound to the authenticated session at startup. See
+`get_dependencies`, `get_blast_radius`, `get_contract_changes`, `forecast_merge`,
+`get_agent_reliability`, `replay_events`, `get_situational_brief`, and
+`get_coordination_risks`. Project and agent identity are bound to the authenticated
+session at startup. See
 [MCP integration documentation](docs/mcp.md) for VS Code Copilot and Claude Code
 configuration examples, tool behavior, the two-agent scenario, and limitations.
 The MCP stdio integration is verified with the official SDK client; a real
@@ -147,8 +150,9 @@ operator-managed checkout at `<root>\<project-id>`. Open
 `http://127.0.0.1:8000/dashboard`, then enter a project ID and bearer token. The
 dashboard uses authenticated REST calls and a replayable event-log stream; the token
 is held only in the page's memory. It displays claims, agents, notices, event
-activity, contract changes, and a dependency graph. Use **Analyze repository** to
-create a snapshot; analysis can also be started through MCP.
+activity, contract changes, a dependency graph, merge forecasts, recorded
+reliability evidence, historical event replay, and coordination risks. Use
+**Analyze repository** to create a snapshot; analysis can also be started through MCP.
 
 ```powershell
 $env:AGENTVCS_REPOSITORIES_ROOT = "C:\agentvcs\repositories"
@@ -158,7 +162,8 @@ python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
 
 See [Phase 4 analysis documentation](docs/phase4-analysis.md) for API routes,
 checkout setup, notifications, SSE replay, analysis limits, and static-analysis
-limitations.
+limitations, and [Phase 5 intelligence documentation](docs/phase5-intelligence.md)
+for forecast, replay, reliability, and dashboard details.
 
 ## REST API
 
@@ -197,6 +202,15 @@ Interactive OpenAPI documentation is available at `/docs`.
 | `GET` | `/dashboard/overview` | Retrieve project-scoped dashboard data |
 | `GET` | `/dashboard/activity` | Retrieve sequenced project activity |
 | `GET` | `/stream` | Authenticated event-log SSE stream with replay cursor |
+| `POST` | `/intelligence/merge-forecasts` | Forecast a merge using the configured checkout |
+| `GET` | `/intelligence/merge-forecasts` | List recent project forecasts |
+| `GET` | `/intelligence/merge-forecasts/{id}` | Retrieve a stored forecast |
+| `GET` | `/intelligence/agents/{id}/reliability` | Summarize bounded event-based evidence |
+| `GET` | `/intelligence/agents/{id}/reliability/evidence` | Page through an agent's recorded events |
+| `POST` | `/intelligence/verification` | Record an authenticated CLI verification result |
+| `POST` | `/intelligence/replay` | Reconstruct historical project state from events |
+| `POST` | `/intelligence/brief` | Generate a task-scoped coordination brief |
+| `GET` | `/intelligence/coordination-risks` | List active claim and dependency risks |
 
 All endpoints other than `/healthz` and `/webhooks/github` require
 `Authorization: Bearer <token>`. The webhook endpoint requires a valid
@@ -241,7 +255,7 @@ checkouts are operator-managed under a configured server root; webhooks do not
 automatically clone or refresh them. Analysis is bounded to 5,000 Python files,
 1 MB per file, and 50 MB of source text per run. GitHub Actions cannot access
 repository secrets in ordinary fork pull-request workflows, and AgentVCS does not
-yet map GitHub actors to human identities automatically. Python 3.12 CI and real
-Claude Code/Copilot GUI connections require external verification. For a shared
+yet map GitHub actors to human identities automatically. Remote CI execution and
+real Claude Code/Copilot GUI connections require external verification. For a shared
 deployment, run the server against a persistent database volume and distribute
 human tokens securely.

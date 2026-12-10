@@ -70,7 +70,7 @@ def verify_repository(
             elif result["result"] == "violation":
                 violations.append(result)
 
-    return {
+    report = {
         "ok": not violations,
         "repository": str(repository.root),
         "branch": branch,
@@ -87,6 +87,21 @@ def verify_repository(
         "warnings": warnings,
         "violations": violations,
     }
+    if files:
+        client.request(
+            "POST",
+            "/intelligence/verification",
+            json={
+                "project_id": settings.project_id,
+                "agent_id": agent["id"],
+                "passed": report["ok"],
+                "branch": branch,
+                "mode": report["mode"],
+                "changed_file_count": len(files),
+                "violation_count": len(violations),
+            },
+        )
+    return report
 
 
 def _verify_path(

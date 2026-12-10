@@ -408,7 +408,8 @@ class AnalysisService:
                 (project_id, human_id),
             ).fetchall()
             event_rows = connection.execute(
-                """SELECT seq, project_id, type, agent_id, claim_id, payload_json, ts
+                """SELECT seq, project_id, type, agent_id, claim_id, payload_json, ts,
+                          event_version
                    FROM events WHERE project_id = ? ORDER BY seq DESC LIMIT 20""",
                 (project_id,),
             ).fetchall()
@@ -452,6 +453,7 @@ class AnalysisService:
                 EventRead(
                     seq=row["seq"],
                     project_id=row["project_id"],
+                    event_version=row["event_version"],
                     type=row["type"],
                     agent_id=row["agent_id"],
                     claim_id=row["claim_id"],

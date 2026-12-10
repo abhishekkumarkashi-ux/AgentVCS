@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from server.analysis.service import AnalysisService
 from server.config import repository_checkout_path
+from server.intelligence.service import IntelligenceService
 from server.models.schemas import (
     AnalysisGraphRead,
     AnalysisRequest,
@@ -47,6 +48,16 @@ from server.models.schemas import (
     ContractChangesRead,
     ContractInspectionRead,
     DashboardOverviewRead,
+    AgentReliabilityRead,
+    BriefDetail,
+    CoordinationRiskRead,
+    MergeForecastRead,
+    MergeForecastRequest,
+    ReplayRead,
+    ReplayRequest,
+    SituationalBriefRead,
+    SituationalBriefRequest,
+    VerificationRecordRequest,
 )
 from server.integrations.github import GitHubWebhookError, parse_github_delivery
 from server.services.core import (
@@ -72,6 +83,10 @@ def get_service(request: Request) -> CoreService:
 
 def get_analysis_service(request: Request) -> AnalysisService:
     return request.app.state.analysis_service
+
+
+def get_intelligence_service(request: Request) -> IntelligenceService:
+    return request.app.state.intelligence_service
 
 
 def current_human(
@@ -330,6 +345,186 @@ async def event_stream(
             "Connection": "keep-alive",
         },
     )
+
+
+@router.post("/intelligence/merge-forecasts", response_model=MergeForecastRead)
+async def forecast_merge(
+    body: MergeForecastRequest,
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> MergeForecastRead:
+    try:
+        root = repository_checkout_path(body.project_id)
+        report = await run_in_threadpool(
+            service.forecast_merge,
+            body.project_id,
+            human["id"],
+            body.source_branch,
+            body.target_branch,
+            root,
+        )
+        return MergeForecastRead(**report)
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=404,
+            detail="configured checkout for this project does not exist",
+        ) from error
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.get("/intelligence/merge-forecasts", response_model=list[MergeForecastRead])
+def list_merge_forecasts(
+    project_id: str = Query(min_length=1, max_length=200),
+    limit: int = Query(default=20, ge=1, le=100),
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> list[MergeForecastRead]:
+    try:
+        return [
+            MergeForecastRead(**item)
+            for item in service.list_merge_forecasts(project_id, human["id"], limit)
+        ]
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.get(
+    "/intelligence/merge-forecasts/{forecast_id}",
+    response_model=MergeForecastRead,
+)
+def get_merge_forecast(
+    forecast_id: str,
+    project_id: str = Query(min_length=1, max_length=200),
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> MergeForecastRead:
+    try:
+        return MergeForecastRead(
+            **service.get_merge_forecast(project_id, forecast_id, human["id"])
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+
+@router.get(
+    "/intelligence/agents/{agent_id}/reliability",
+    response_model=AgentReliabilityRead,
+)
+def agent_reliability(
+    agent_id: str,
+    project_id: str = Query(min_length=1, max_length=200),
+    period_days: int = Query(default=90, ge=1, le=3650),
+    as_of_event_id: int | None = Query(default=None, ge=1),
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> AgentReliabilityRead:
+    try:
+        return AgentReliabilityRead(
+            **service.reliability_report(
+                project_id,
+                agent_id,
+                human["id"],
+                period_days=period_days,
+                as_of_event_id=as_of_event_id,
+            )
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.post("/intelligence/verification", status_code=status.HTTP_201_CREATED)
+def record_verification(
+    body: VerificationRecordRequest,
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> dict:
+    try:
+        return service.record_verification(body, human["id"])
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+
+@router.get("/intelligence/agents/{agent_id}/reliability/evidence")
+def agent_reliability_evidence(
+    agent_id: str,
+    project_id: str = Query(min_length=1, max_length=200),
+    after_event_id: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> dict:
+    try:
+        return service.reliability_evidence(
+            project_id,
+            agent_id,
+            human["id"],
+            after_event_id=after_event_id,
+            limit=limit,
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.post("/intelligence/replay", response_model=ReplayRead)
+def replay_events(
+    body: ReplayRequest,
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> ReplayRead:
+    try:
+        return ReplayRead(**service.replay(body, human["id"]))
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.post("/intelligence/brief", response_model=SituationalBriefRead)
+def situational_brief(
+    body: SituationalBriefRequest,
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> SituationalBriefRead:
+    try:
+        return SituationalBriefRead(
+            **service.situational_brief(
+                body.project_id,
+                body.agent_id,
+                human["id"],
+                body.task,
+                body.paths,
+                body.detail_level,
+            )
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.get("/intelligence/coordination-risks", response_model=CoordinationRiskRead)
+def coordination_risks(
+    project_id: str = Query(min_length=1, max_length=200),
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> CoordinationRiskRead:
+    try:
+        return CoordinationRiskRead(
+            **service.coordination_risks(project_id, human["id"])
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
 
 
 @router.post("/webhooks/github", status_code=status.HTTP_202_ACCEPTED)

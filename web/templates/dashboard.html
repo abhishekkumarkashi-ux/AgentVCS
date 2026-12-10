@@ -91,6 +91,45 @@
       </div>
 
       <section class="panel">
+        <div class="section-heading"><div><p class="eyebrow">PREDICTIVE COORDINATION</p><h2>Merge forecast and coordination risks</h2></div></div>
+        <form id="forecast-form" class="inline-form">
+          <label>Source branch<input id="forecast-source" required autocomplete="off" placeholder="feature/my-change"></label>
+          <label>Target branch<input id="forecast-target" autocomplete="off" placeholder="default branch"></label>
+          <button type="submit" class="secondary">Forecast merge</button>
+        </form>
+        <div class="columns intelligence-columns">
+          <div>
+            <h3>Recent forecasts</h3>
+            <div id="forecasts" class="item-list"></div>
+          </div>
+          <div>
+            <h3>Coordination risks</h3>
+            <div id="coordination-risks" class="item-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="columns">
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">RECORDED EVIDENCE</p><h2>Agent reliability</h2></div></div>
+          <form id="reliability-form" class="inline-form">
+            <label>Agent ID<input id="reliability-agent" required autocomplete="off" placeholder="Copy from agent monitor"></label>
+            <label>Period (days)<input id="reliability-period" type="number" min="1" max="3650" value="90"></label>
+            <button type="submit" class="secondary">Review evidence</button>
+          </form>
+          <pre id="reliability-results" class="results">Reliability is based on recorded events; no score is inferred without scored evidence.</pre>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">HISTORICAL STATE</p><h2>Event replay</h2></div></div>
+          <form id="replay-form" class="inline-form">
+            <label>Through event ID (optional)<input id="replay-event-id" type="number" min="1" placeholder="Latest event"></label>
+            <button type="submit" class="secondary">Reconstruct</button>
+          </form>
+          <pre id="replay-results" class="results">Reconstruct project state from the immutable, sequenced event log.</pre>
+        </section>
+      </div>
+
+      <section class="panel">
         <div class="section-heading"><div><p class="eyebrow">SEQUENCED EVENT LOG</p><h2>Live activity</h2></div><button id="refresh-button" type="button" class="secondary">Refresh</button></div>
         <ol id="events" class="timeline"></ol>
       </section>

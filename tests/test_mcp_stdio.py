@@ -225,6 +225,11 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                         "get_dependencies",
                         "get_blast_radius",
                         "get_contract_changes",
+                        "forecast_merge",
+                        "get_agent_reliability",
+                        "replay_events",
+                        "get_situational_brief",
+                        "get_coordination_risks",
                     }
                     claim_tool = next(tool for tool in tools.tools if tool.name == "claim")
                     assert "agent_id" not in claim_tool.inputSchema["properties"]
@@ -234,6 +239,28 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                     ledger_b = await _call(agent_b, "get_ledger")
                     assert ledger_a["ok"] and ledger_b["ok"]
                     assert ledger_a["result"]["project_id"] == project.id
+                    initial_reliability = await _call(agent_a, "get_agent_reliability")
+                    assert initial_reliability["ok"]
+                    assert initial_reliability["result"]["score"] is None
+                    event_replay = await _call(agent_a, "replay_events", {"limit": 50})
+                    assert event_replay["ok"]
+                    assert event_replay["result"]["state"]["historical"] is True
+                    situational = await _call(
+                        agent_a,
+                        "get_situational_brief",
+                        {"task": "inspect auth", "paths": ["src/auth.py"], "detail_level": "compact"},
+                    )
+                    assert situational["ok"]
+                    assert situational["result"]["agent_id"]
+                    coordination = await _call(agent_a, "get_coordination_risks")
+                    assert coordination["ok"]
+                    forecast = await _call(
+                        agent_a,
+                        "forecast_merge",
+                        {"source_branch": "missing-feature", "target_branch": "main"},
+                    )
+                    assert forecast["ok"]
+                    assert forecast["result"]["status"] == "unknown"
                     agent_b_id = next(
                         agent["id"]
                         for agent in ledger_b["result"]["agents"]

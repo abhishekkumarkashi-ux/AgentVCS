@@ -207,6 +207,40 @@ class GitRepository:
         ).stdout
         return self._parse_name_status(output)
 
+    def changed_line_ranges(self, base: str, head: str, path: str) -> list[dict[str, int]]:
+        base_commit = self.resolve_commit(base)
+        head_commit = self.resolve_commit(head)
+        output = _decode_output(
+            self._run(
+                [
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-renames",
+                    "--unified=0",
+                    base_commit,
+                    head_commit,
+                    "--",
+                    path,
+                ]
+            ).stdout
+        )
+        ranges = []
+        for match in re.finditer(
+            r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@",
+            output,
+            re.MULTILINE,
+        ):
+            ranges.append(
+                {
+                    "base_start": int(match.group(1)),
+                    "base_count": int(match.group(2) or 1),
+                    "branch_start": int(match.group(3)),
+                    "branch_count": int(match.group(4) or 1),
+                }
+            )
+        return ranges
+
     def reconcile(self, base: str, head: str = "HEAD") -> MergeAnalysis:
         base_commit = self.resolve_commit(base)
         head_commit = self.resolve_commit(head)
@@ -221,9 +255,7 @@ class GitRepository:
         )
         if merge_result.returncode in (0, 1):
             output = _decode_output(merge_result.stdout)
-            conflict_paths = tuple(
-                sorted(set(re.findall(r"^CONFLICT .*?: Merge conflict in (.+)$", output, re.MULTILINE)))
-            )
+            conflict_paths = tuple(sorted(set(_merge_conflict_paths(output))))
             state = "conflicts" if merge_result.returncode == 1 else "clean"
             return MergeAnalysis(
                 base=base_commit,
@@ -298,3 +330,15 @@ def _decode_path(value: bytes) -> str:
     if any(0xDC80 <= ord(character) <= 0xDCFF for character in path):
         raise GitError("a Git path cannot be represented as UTF-8 for AgentVCS verification")
     return path
+
+
+def _merge_conflict_paths(output: str) -> list[str]:
+    patterns = (
+        r"^CONFLICT .*?: Merge conflict in (.+)$",
+        r"^CONFLICT \((?:modify/delete|modify/add|rename/rename|rename/delete|file/directory)\): "
+        r"(.+?)(?: deleted in | renamed to | added in | is a directory|$)",
+    )
+    paths = []
+    for pattern in patterns:
+        paths.extend(re.findall(pattern, output, re.MULTILINE))
+    return [path.strip() for path in paths if path.strip()]

@@ -2,13 +2,15 @@
 
 ## 2026-12-09: Python runtime in this workspace
 
-- Status: unresolved
+- Status: locally resolved; hosted CI remains unverified
 - Decision: The project manifest targets only Python 3.12, as required by the fixed
   stack. This implementation was executed under Python 3.13.7 because 3.12 is absent.
-- Evidence: No Python 3.12 interpreter is currently installed; Python 3.13.7 is
-  available.
+- Initial evidence: Python 3.12 was not installed during the initial implementation;
+  that historical validation used Python 3.13.7.
 - Follow-up: A Python 3.12 GitHub Actions job now installs the package and runs tests.
-  Target-runtime validation remains pending until that job executes successfully.
+  Python 3.12.10 is now available in `.venv312`, and the Phase 5 test run validates
+  the target runtime locally. The hosted GitHub Actions job still needs an external
+  run.
 
 ## 2026-12-09: Initial project state
 
@@ -134,3 +136,19 @@
 - Dashboard: Serve a lightweight Jinja2 page and local SVG graph without a build
   pipeline. The UI holds its bearer token in memory only and sends it in request
   headers, not URLs or persistent browser storage.
+
+## Phase 5 predictive coordination and historical intelligence
+
+- Status: accepted
+- Forecasting: Use only the operator-managed checkout and argv-based Git commands.
+  `merge-tree` is advisory and must not mutate the checkout. Unknown refs or
+  unsupported Git behavior must not be reported as a clean merge.
+- Risk evidence: Separate confirmed Git conflicts from line, dependency, contract,
+  active-claim, and claim-drift signals. A drift observation means an edit fell
+  outside a recorded claim; it is not an inference about intent.
+- Reliability: Compute a bounded, transparent score from attributed events, report
+  neutral events separately, and return no score when there is no scored evidence.
+- Replay: Reconstruct historical state from versioned immutable events, cap the
+  replay work, and surface malformed or unsupported records as incomplete history.
+- Integration: Reuse the same service for REST, MCP, and the dashboard. Do not add a
+  separate claim system, persistent event store, or unbounded forecast history.

@@ -64,7 +64,7 @@
     agents.replaceChildren();
     overview.agents.forEach((agent) => agents.append(makeItem(
       `${agent.label} · ${agent.tool}`,
-      `${agent.human} · last heartbeat ${date(agent.last_seen)}`,
+      `${agent.human} · ID ${agent.id} · last heartbeat ${date(agent.last_seen)}`,
       [[agent.activity, agent.activity === "active" ? "" : "warning"]],
     )));
     if (!overview.agents.length) agents.append(makeItem("No registered agents", "Agent activity will appear here."));
@@ -112,6 +112,37 @@
     if (!contracts.changes.length) contractList.append(makeItem("No detected changes", "Analyze the repository to compare against the previous snapshot."));
 
     await renderGraph();
+    await renderIntelligence();
+  }
+
+  async function renderIntelligence() {
+    const projectQuery = `project_id=${encodeURIComponent(projectId)}`;
+    const [forecasts, coordination] = await Promise.all([
+      api(`/intelligence/merge-forecasts?${projectQuery}&limit=10`),
+      api(`/intelligence/coordination-risks?${projectQuery}`),
+    ]);
+
+    const forecastList = document.querySelector("#forecasts");
+    forecastList.replaceChildren();
+    forecasts.forEach((forecast) => forecastList.append(makeItem(
+      `${forecast.source_branch} → ${forecast.target_branch}`,
+      `${forecast.status} · ${forecast.confidence} confidence · ${forecast.conflicting_files.length} Git conflict(s) · ${date(forecast.created_at)}`,
+      [[forecast.risk_level, forecast.risk_level === "high" || forecast.risk_level === "critical" ? "danger" : ""]],
+    )));
+    if (!forecasts.length) {
+      forecastList.append(makeItem("No merge forecasts", "Forecast a branch pair to record its current evidence."));
+    }
+
+    const riskList = document.querySelector("#coordination-risks");
+    riskList.replaceChildren();
+    coordination.risks.forEach((risk) => riskList.append(makeItem(
+      risk.risk_type.replace(/_/g, " "),
+      `${risk.affected_resources.join(", ")} · ${risk.recommended_mitigation}`,
+      [[risk.severity, risk.severity === "high" || risk.severity === "critical" ? "danger" : "warning"]],
+    )));
+    if (!coordination.risks.length) {
+      riskList.append(makeItem("No active coordination risks", "No current claim or dependency risks were identified."));
+    }
   }
 
   async function renderGraph() {
@@ -271,6 +302,70 @@
       document.querySelector("#blast-results").textContent = JSON.stringify(result, null, 2);
     } catch (error) {
       document.querySelector("#blast-results").textContent = error.message;
+    }
+  });
+  document.querySelector("#forecast-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    setStatus("Calculating a read-only merge forecast…");
+    try {
+      const body = {
+        project_id: projectId,
+        source_branch: document.querySelector("#forecast-source").value.trim(),
+      };
+      const target = document.querySelector("#forecast-target").value.trim();
+      if (target) body.target_branch = target;
+      const forecast = await api("/intelligence/merge-forecasts", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      await refresh();
+      setStatus(`Forecast complete: ${forecast.risk_level} risk (${forecast.confidence} confidence).`);
+    } catch (error) {
+      setStatus(error.message);
+    }
+  });
+  document.querySelector("#reliability-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const agentId = document.querySelector("#reliability-agent").value.trim();
+    const period = Number(document.querySelector("#reliability-period").value);
+    try {
+      const result = await api(
+        `/intelligence/agents/${encodeURIComponent(agentId)}/reliability?project_id=${encodeURIComponent(projectId)}&period_days=${period}`,
+      );
+      const score = result.score === null ? "No scored evidence" : `${result.score}/100`;
+      document.querySelector("#reliability-results").textContent = JSON.stringify({
+        score,
+        confidence: result.confidence,
+        observations: result.observations,
+        positive_evidence: result.positive_evidence,
+        negative_evidence: result.negative_evidence,
+        neutral_evidence: result.neutral_evidence,
+        formula: result.formula,
+        truncated: result.truncated,
+      }, null, 2);
+    } catch (error) {
+      document.querySelector("#reliability-results").textContent = error.message;
+    }
+  });
+  document.querySelector("#replay-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const body = { project_id: projectId, limit: 200 };
+    const throughEventId = document.querySelector("#replay-event-id").value;
+    if (throughEventId) body.through_event_id = Number(throughEventId);
+    try {
+      const replay = await api("/intelligence/replay", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      document.querySelector("#replay-results").textContent = JSON.stringify({
+        through_event_id: replay.state.through_event_id,
+        historical: replay.state.historical,
+        incomplete: replay.state.incomplete,
+        warnings: replay.warnings,
+        state: replay.state,
+      }, null, 2);
+    } catch (error) {
+      document.querySelector("#replay-results").textContent = error.message;
     }
   });
 })();

@@ -2,9 +2,9 @@
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from server.services.paths import normalize_path, normalize_policy_pattern
 
@@ -213,6 +213,7 @@ class ProtectedPathCreate(BaseModel):
 class EventRead(BaseModel):
     seq: int
     project_id: str
+    event_version: int = 1
     type: str
     agent_id: str | None
     claim_id: str | None
@@ -382,3 +383,159 @@ class DashboardOverviewRead(BaseModel):
     events: list[EventRead]
     analysis: dict[str, Any] | None
     coordination_status: str
+
+
+class BriefDetail(StrEnum):
+    COMPACT = "compact"
+    STANDARD = "standard"
+    DETAILED = "detailed"
+
+
+class MergeForecastRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=200)
+    source_branch: str = Field(min_length=1, max_length=255)
+    target_branch: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class MergeForecastRead(BaseModel):
+    forecast_id: str
+    project_id: str
+    source_branch: str
+    target_branch: str
+    created_at: datetime
+    status: str
+    risk_level: str
+    confidence: str
+    merge_base: str | None = None
+    source_sha: str | None = None
+    target_sha: str | None = None
+    changed_files: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+    conflicting_files: list[str] = Field(default_factory=list)
+    overlapping_files: list[dict[str, Any]] = Field(default_factory=list)
+    overlapping_changes: list[dict[str, Any]] = Field(default_factory=list)
+    related_claims: list[dict[str, Any]] = Field(default_factory=list)
+    affected_agents: list[str] = Field(default_factory=list)
+    contract_changes: list[dict[str, Any]] = Field(default_factory=list)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    explanations: list[str] = Field(default_factory=list)
+    recommendations: list[str] = Field(default_factory=list)
+    drift_observations: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AgentReliabilityRead(BaseModel):
+    project_id: str
+    agent_id: str
+    score: float | None
+    confidence: str
+    period_start: datetime
+    period_end: datetime
+    observations: int
+    positive_evidence: list[dict[str, Any]] = Field(default_factory=list)
+    negative_evidence: list[dict[str, Any]] = Field(default_factory=list)
+    neutral_evidence: list[dict[str, Any]] = Field(default_factory=list)
+    factor_totals: dict[str, float] = Field(default_factory=dict)
+    formula: str
+    truncated: bool = False
+
+
+class ReplayRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=200)
+    after_event_id: int = Field(default=0, ge=0)
+    through_event_id: int | None = Field(default=None, ge=1)
+    from_event_id: int | None = Field(default=None, ge=1)
+    from_timestamp: datetime | None = None
+    to_timestamp: datetime | None = None
+    limit: int = Field(default=200, ge=1, le=500)
+
+    @field_validator("from_timestamp", "to_timestamp")
+    @classmethod
+    def require_aware_timestamp(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.tzinfo is None:
+            raise ValueError("replay timestamps must include a timezone")
+        return value
+
+    @model_validator(mode="after")
+    def validate_replay_range(self):
+        if (
+            self.from_event_id is not None
+            and self.through_event_id is not None
+            and self.from_event_id > self.through_event_id
+        ):
+            raise ValueError("from_event_id must not exceed through_event_id")
+        if (
+            self.from_timestamp is not None
+            and self.to_timestamp is not None
+            and self.from_timestamp > self.to_timestamp
+        ):
+            raise ValueError("from_timestamp must not exceed to_timestamp")
+        return self
+
+
+class ReplayStateRead(BaseModel):
+    project: dict[str, Any] | None = None
+    agents: list[dict[str, Any]] = Field(default_factory=list)
+    claims: list[dict[str, Any]] = Field(default_factory=list)
+    notices: list[dict[str, Any]] = Field(default_factory=list)
+    contracts: list[dict[str, Any]] = Field(default_factory=list)
+    decisions: list[dict[str, Any]] = Field(default_factory=list)
+    through_event_id: int = 0
+    historical: bool = True
+    incomplete: bool = False
+
+
+class ReplayRead(BaseModel):
+    project_id: str
+    events: list[EventRead]
+    state: ReplayStateRead
+    warnings: list[str] = Field(default_factory=list)
+    has_more: bool = False
+    next_event_id: int | None = None
+
+
+class SituationalBriefRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=200)
+    agent_id: str = Field(min_length=1, max_length=200)
+    task: str = Field(default="", max_length=2000)
+    paths: list[str] = Field(default_factory=list, max_length=100)
+    detail_level: BriefDetail = BriefDetail.STANDARD
+
+    @field_validator("paths")
+    @classmethod
+    def validate_brief_paths(cls, paths: list[str]) -> list[str]:
+        normalized = [normalize_path(path) for path in paths]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("paths must not contain duplicates after normalization")
+        return normalized
+
+
+class SituationalBriefRead(BaseModel):
+    project_id: str
+    agent_id: str
+    task: str
+    detail_level: BriefDetail
+    sections: dict[str, Any]
+    recommended_actions: list[str]
+    text: str
+    uncertainties: list[str] = Field(default_factory=list)
+
+
+class CoordinationRiskRead(BaseModel):
+    project_id: str
+    generated_at: datetime
+    risks: list[dict[str, Any]]
+
+
+class VerificationRecordRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=200)
+    agent_id: str = Field(min_length=1, max_length=200)
+    passed: bool
+    branch: str | None = Field(default=None, max_length=255)
+    mode: Literal["staged", "worktree", "all", "revision-range"]
+    changed_file_count: int = Field(ge=0, le=5000)
+    violation_count: int = Field(ge=0, le=5000)
+
+    @model_validator(mode="after")
+    def validate_verification_counts(self):
+        if self.passed == (self.violation_count > 0):
+            raise ValueError("passed must match whether the report contains violations")
+        return self

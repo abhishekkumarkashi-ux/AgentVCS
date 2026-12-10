@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from server.analysis.service import AnalysisService
 from server.api.routes import router
 from server.config import database_path
+from server.intelligence.service import IntelligenceService
 from server.services.core import CoreService
 from server.storage.sqlite_repo import SQLiteRepository
 
@@ -22,6 +23,7 @@ def create_app(database: str | None = None) -> FastAPI:
     application.state.repository = repository
     application.state.service = CoreService(repository)
     application.state.analysis_service = AnalysisService(repository)
+    application.state.intelligence_service = IntelligenceService(repository)
     application.include_router(router)
     application.mount(
         "/static",

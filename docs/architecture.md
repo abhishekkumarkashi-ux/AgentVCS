@@ -13,6 +13,8 @@ not store project source code.
 - `server/models/`: Pydantic and database-facing types.
 - `server/analysis/`: non-executing Python AST extraction, dependency resolution,
   contract diffing, and blast-radius reporting.
+- `server/intelligence/`: project-scoped forecasts, event-derived reliability,
+  historical projection, situational briefs, and coordination risks.
 - `server/worker/`: the one-process background analysis worker.
 - `server/integrations/`: Git and GitHub integration.
 - `cli/`: Typer commands that use the shared service layer.
@@ -53,6 +55,8 @@ interface contracts and project decisions; notices continue using the existing
 notice table. Migration 003 adds project membership; migration 004 adds the
 transactional GitHub webhook delivery registry. Migration 005 adds the incremental
 AST cache, contract/dependency snapshots, and per-snapshot notice deduplication.
+Migration 006 adds versioned event payloads, bounded merge forecast reports, and
+deduplicated intelligence observations.
 
 ## Claim lifecycle
 
@@ -151,3 +155,20 @@ stream require bearer authentication and project membership. SSE polls the durab
 project event log with a bounded page size and replays after `Last-Event-ID`; it has
 no per-client in-memory event queue. If SSE is disconnected, the dashboard can
 refresh through REST.
+
+## Phase 5 predictive coordination and replay
+
+The intelligence service composes project membership, the existing AST graph and
+contract snapshots, active claims, the operator-managed Git checkout, and immutable
+events. Merge analysis resolves refs and uses `merge-base`, `merge-tree`, and
+zero-context diffs without checking out or merging branches. Git-confirmed conflicts
+are distinguished from line, dependency, contract, and claim risks. Reports are
+retained with a per-pair throttle, and drift evidence is deduplicated by claim, head,
+and paths.
+
+Reliability is a bounded weighted summary of attributed event evidence; neutral
+events and no-evidence scores are explicit. Historical replay reduces versioned
+events into a projection rather than querying current state. Unsupported event
+versions and malformed payloads produce warnings and an incomplete-state flag.
+The projection is capped at 5,000 events. The dashboard and MCP tools are adapters
+to these same services and do not create a second ledger or event store.

@@ -20,10 +20,11 @@ body {
 }
 .topbar, main, footer { width: min(1200px, calc(100% - 36px)); margin-inline: auto; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 38px 0 24px; }
-h1, h2, p { margin-top: 0; }
+h1, h2, h3, p { margin-top: 0; }
 h1 { margin-bottom: 0; font-size: clamp(1.7rem, 3vw, 2.4rem); letter-spacing: -.04em; }
 h1 span { color: var(--muted); font-size: .55em; font-weight: 500; letter-spacing: 0; }
 h2 { margin-bottom: 0; font-size: 1.15rem; }
+h3 { margin-bottom: 9px; font-size: .95rem; }
 .eyebrow { margin-bottom: 7px; color: var(--accent); font-size: .69rem; font-weight: 750; letter-spacing: .12em; }
 .connection { border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; color: var(--muted); white-space: nowrap; }
 .connection.connected { border-color: #276c57; color: var(--accent); }
@@ -48,6 +49,7 @@ button.secondary { border: 1px solid #347a67; background: #19382f; color: var(--
 .metric strong { overflow-wrap: anywhere; font-size: 1.3rem; }
 .metric small { font-size: .75rem; }
 .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.intelligence-columns { margin-top: 18px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 15px; }
 .item-list { display: grid; gap: 9px; }
 .item { border-left: 2px solid #41675c; border-radius: 4px; background: var(--panel-raised); padding: 10px 12px; overflow-wrap: anywhere; }

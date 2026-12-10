@@ -302,7 +302,12 @@ class CoreService:
                     "agent.session",
                     existing["id"],
                     None,
-                    {"tool": request.tool, "label": request.label, "refreshed": True},
+                    {
+                        "tool": request.tool,
+                        "label": request.label,
+                        "human_id": human_id,
+                        "refreshed": True,
+                    },
                     now,
                 )
                 return AgentRead(**{**dict(existing), "last_seen": now})
@@ -318,7 +323,12 @@ class CoreService:
                 "agent.session",
                 agent_id,
                 None,
-                {"tool": request.tool, "label": request.label, "refreshed": False},
+                {
+                    "tool": request.tool,
+                    "label": request.label,
+                    "human_id": human_id,
+                    "refreshed": False,
+                },
                 now,
             )
             return AgentRead(
@@ -390,7 +400,8 @@ class CoreService:
                 (project_id,),
             ).fetchall()
             recent_events = connection.execute(
-                """SELECT seq, project_id, type, agent_id, claim_id, payload_json, ts
+                """SELECT seq, project_id, type, agent_id, claim_id, payload_json, ts,
+                          event_version
                    FROM events WHERE project_id = ? ORDER BY seq DESC LIMIT ?""",
                 (project_id, event_limit),
             ).fetchall()
@@ -404,6 +415,7 @@ class CoreService:
                 EventRead(
                     seq=row["seq"],
                     project_id=row["project_id"],
+                    event_version=row["event_version"],
                     type=row["type"],
                     agent_id=row["agent_id"],
                     claim_id=row["claim_id"],
@@ -834,7 +846,16 @@ class CoreService:
                     "claim.approval_requested",
                     request.agent_id,
                     claim_id,
-                    {"protected_paths": pending_paths},
+                    {
+                        "protected_paths": pending_paths,
+                        "paths": request.paths,
+                        "mode": request.mode.value,
+                        "intent": request.intent,
+                        "task": request.task,
+                        "branch": request.branch,
+                        "base_sha": request.base_sha,
+                        "lease_expires_at": expires_at,
+                    },
                     now_text,
                 )
                 self._append_event(
@@ -868,6 +889,9 @@ class CoreService:
                     "intent": request.intent,
                     "lease_expires_at": expires_at,
                     "reused": reused,
+                    "branch": request.branch,
+                    "base_sha": request.base_sha,
+                    "task": request.task,
                     "warnings": [warning.model_dump(mode="json") for warning in warnings],
                 },
                 now_text,
@@ -1116,7 +1140,8 @@ class CoreService:
         with self.repository.read() as connection:
             self._require_project_member(connection, project_id, human_id)
             rows = connection.execute(
-                """SELECT seq, project_id, type, agent_id, claim_id, payload_json, ts
+                """SELECT seq, project_id, type, agent_id, claim_id, payload_json, ts,
+                          event_version
                    FROM events WHERE project_id = ? AND seq > ? ORDER BY seq LIMIT ?""",
                 (project_id, since, limit),
             ).fetchall()
@@ -1124,6 +1149,7 @@ class CoreService:
             EventRead(
                 seq=row["seq"],
                 project_id=row["project_id"],
+                event_version=row["event_version"],
                 type=row["type"],
                 agent_id=row["agent_id"],
                 claim_id=row["claim_id"],
@@ -1206,6 +1232,13 @@ class CoreService:
 
             affected_claims: list[str] = []
             if event_type == "push" and branch is not None:
+                committed_contracts = connection.execute(
+                    """SELECT ct.id, ct.agent_id, ct.claim_id
+                       FROM contracts ct JOIN claims c ON c.id = ct.claim_id
+                       WHERE ct.project_id = ? AND ct.status = 'proposed'
+                         AND c.project_id = ? AND c.branch = ? AND c.status = 'active'""",
+                    (project_id, project_id, branch),
+                ).fetchall()
                 connection.execute(
                     """UPDATE contracts SET status = 'committed'
                        WHERE project_id = ? AND status = 'proposed'
@@ -1215,6 +1248,16 @@ class CoreService:
                          )""",
                     (project_id, project_id, branch),
                 )
+                for contract in committed_contracts:
+                    self._append_event(
+                        connection,
+                        project_id,
+                        "contract.committed",
+                        contract["agent_id"],
+                        contract["claim_id"],
+                        {"contract_id": contract["id"], "branch": branch},
+                        now_text,
+                    )
                 self._append_event(
                     connection,
                     project_id,
@@ -1251,12 +1294,28 @@ class CoreService:
                     )
                 if affected_claims:
                     placeholders = ",".join("?" for _ in affected_claims)
+                    merged_contracts = connection.execute(
+                        f"""SELECT id, agent_id, claim_id FROM contracts
+                            WHERE project_id = ? AND status IN ('proposed', 'committed')
+                              AND claim_id IN ({placeholders})""",
+                        (project_id, *affected_claims),
+                    ).fetchall()
                     connection.execute(
                         f"""UPDATE contracts SET status = 'merged'
                             WHERE project_id = ? AND status IN ('proposed', 'committed')
                               AND claim_id IN ({placeholders})""",
                         (project_id, *affected_claims),
                     )
+                    for contract in merged_contracts:
+                        self._append_event(
+                            connection,
+                            project_id,
+                            "contract.merged",
+                            contract["agent_id"],
+                            contract["claim_id"],
+                            {"contract_id": contract["id"], "branch": branch},
+                            now_text,
+                        )
                 self._append_event(
                     connection,
                     project_id,
@@ -1525,8 +1584,9 @@ class CoreService:
         event_time: str,
     ) -> int:
         cursor = connection.execute(
-            """INSERT INTO events (project_id, type, agent_id, claim_id, payload_json, ts)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO events (
+                   project_id, type, agent_id, claim_id, payload_json, ts, event_version
+               ) VALUES (?, ?, ?, ?, ?, ?, 2)""",
             (project_id, event_type, agent_id, claim_id, json.dumps(payload, sort_keys=True), event_time),
         )
         return int(cursor.lastrowid)
@@ -1540,10 +1600,11 @@ class CoreService:
         payload: dict[str, Any],
         event_time: str,
     ) -> None:
+        notice_id = new_id("n")
         connection.execute(
             """INSERT INTO notices (id, project_id, to_agent, kind, payload_json, created_at)
                VALUES (?, ?, ?, ?, ?, ?)""",
-            (new_id("n"), project_id, target_agent, kind, json.dumps(payload, sort_keys=True), event_time),
+            (notice_id, project_id, target_agent, kind, json.dumps(payload, sort_keys=True), event_time),
         )
         CoreService._append_event(
             connection,
@@ -1551,6 +1612,6 @@ class CoreService:
             "notice.created",
             target_agent,
             None,
-            {"kind": kind, **payload},
+            {"notice_id": notice_id, "kind": kind, **payload},
             event_time,
         )

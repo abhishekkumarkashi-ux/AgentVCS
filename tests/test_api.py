@@ -422,3 +422,108 @@ def test_project_membership_gates_access_and_revokes_active_claims(tmp_path):
         f"/projects/{project_id}/members/{invited['id']}",
         headers=admin_headers,
     ).status_code == 404
+
+
+def test_intelligence_routes_require_project_membership_and_validate_responses(tmp_path):
+    app = create_app(str(tmp_path / "intelligence.db"))
+    service = app.state.service
+    admin, _admin_token = service.create_human("Admin", is_admin=True)
+    owner, owner_token = service.create_human("Owner")
+    outsider, outsider_token = service.create_human("Outsider")
+    project = service.create_project(ProjectCreate(name="intelligence-project"), admin["id"])
+    service.add_project_member(project.id, owner["id"], admin["id"])
+    client = TestClient(app)
+    agent = client.post(
+        "/agents/session",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={"project_id": project.id, "tool": "codex", "label": "owner"},
+    ).json()
+
+    reliability_url = (
+        f"/intelligence/agents/{agent['id']}/reliability?project_id={project.id}"
+    )
+    assert client.get(reliability_url).status_code == 401
+    outsider_headers = {"Authorization": f"Bearer {outsider_token}"}
+    assert client.get(reliability_url, headers=outsider_headers).status_code == 403
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    reliability = client.get(reliability_url, headers=owner_headers)
+    assert reliability.status_code == 200
+    assert reliability.json()["score"] is None
+    assert reliability.json()["agent_id"] == agent["id"]
+
+    replay = client.post(
+        "/intelligence/replay",
+        headers=owner_headers,
+        json={"project_id": project.id, "limit": 20},
+    )
+    assert replay.status_code == 200
+    assert replay.json()["state"]["historical"] is True
+    assert client.post(
+        "/intelligence/replay",
+        headers=outsider_headers,
+        json={"project_id": project.id},
+    ).status_code == 403
+
+
+def test_recorded_cli_verification_contributes_to_reliability(tmp_path):
+    app = create_app(str(tmp_path / "verification-intelligence.db"))
+    service = app.state.service
+    admin, _admin_token = service.create_human("Admin", is_admin=True)
+    owner, owner_token = service.create_human("Owner")
+    project = service.create_project(ProjectCreate(name="verification-project"), admin["id"])
+    service.add_project_member(project.id, owner["id"], admin["id"])
+    client = TestClient(app)
+    agent = client.post(
+        "/agents/session",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={"project_id": project.id, "tool": "codex", "label": "owner"},
+    ).json()
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    passed = client.post(
+        "/intelligence/verification",
+        headers=owner_headers,
+        json={
+            "project_id": project.id,
+            "agent_id": agent["id"],
+            "passed": True,
+            "branch": "main",
+            "mode": "all",
+            "changed_file_count": 1,
+            "violation_count": 0,
+        },
+    )
+    assert passed.status_code == 201
+    failed = client.post(
+        "/intelligence/verification",
+        headers=owner_headers,
+        json={
+            "project_id": project.id,
+            "agent_id": agent["id"],
+            "passed": False,
+            "branch": "main",
+            "mode": "all",
+            "changed_file_count": 1,
+            "violation_count": 1,
+        },
+    )
+    assert failed.status_code == 201
+    reliability = client.get(
+        f"/intelligence/agents/{agent['id']}/reliability?project_id={project.id}",
+        headers=owner_headers,
+    )
+    assert reliability.json()["score"] == 40
+    assert reliability.json()["negative_evidence"][0]["event_id"] == failed.json()["event_id"]
+    assert client.post(
+        "/intelligence/verification",
+        headers=owner_headers,
+        json={
+            "project_id": project.id,
+            "agent_id": agent["id"],
+            "passed": True,
+            "branch": "main",
+            "mode": "all",
+            "changed_file_count": 1,
+            "violation_count": 1,
+        },
+    ).status_code == 422

@@ -35,6 +35,8 @@ class FakeLedger:
             }
         if path.endswith("/protected-paths"):
             return {"protected_paths": self.protected_paths}
+        if path == "/intelligence/verification":
+            return {"event_id": 1, "event_type": "verify.passed"}
         raise AssertionError(f"unexpected API call: {method} {path}")
 
 
@@ -88,6 +90,7 @@ def test_verification_allows_current_agent_claim_and_reports_conflict_owner(tmp_
         "/agents/session",
         "/ledger",
         "/projects/project-test/protected-paths",
+        "/intelligence/verification",
     ]
 
 

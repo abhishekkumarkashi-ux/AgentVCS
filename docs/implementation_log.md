@@ -174,3 +174,32 @@ unverified.
 - **Limitations:** The project requires Python 3.12, which is not installed on this
   host. Python 3.12 CI, hosted dashboard operation, and real MCP client UI connections
   remain unverified.
+
+## Phase 5 — Predictive coordination and historical intelligence
+
+**Status:** Implemented and locally tested; hosted CI and external client operation
+remain unverified.
+
+- Added read-only merge forecasts using validated refs, merge-base and merge-tree
+  evidence, changed-line overlap, dependency/contract risk, active claims, and
+  deduplicated claim-drift observations. Reports are bounded and throttled; an
+  unavailable forecast is not described as a clean merge.
+- Added event schema versioning, bounded weighted reliability reports, event
+  evidence paging, and historical replay with an explicit historical/incomplete
+  state and a 5,000-event reconstruction limit.
+- Added situational briefs and coordination risks to REST/MCP, preserved the
+  existing `get_brief` string response, and integrated forecast, reliability,
+  replay, and coordination-risk views into the dashboard.
+- The CLI records authenticated verification outcomes for runs that inspected
+  changed files, providing explicit evidence for reliability reports. These reports
+  are self-reported rather than independent server-side verification.
+- Added authenticated API tests, rename/dependency/line-overlap forecast tests, and
+  focused reliability/replay coverage. Updated README, architecture, decisions, MCP,
+  and Phase 5 documentation.
+- **Validation:** The complete suite passes **88 tests** on Python 3.12.10 in
+  `.venv312`. Python compileall, dashboard JavaScript syntax validation, and
+  `git diff --check` pass.
+- **Limitations:** Forecasts and static dependency signals are advisory and depend
+  on the operator-managed checkout and analysis snapshot. Reliability reflects
+  recorded events only; it is not an independent judgment of intent or code quality.
+  Hosted CI and real Claude Code/Copilot GUI sessions remain unverified.

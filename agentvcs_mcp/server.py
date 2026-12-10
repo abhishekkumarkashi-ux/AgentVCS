@@ -11,6 +11,7 @@ from cli.client import LedgerClient, LedgerClientError
 from server.models.schemas import (
     AgentCreate,
     AnalysisRequest,
+    BriefDetail,
     BlastRadiusRequest,
     ClaimCheck,
     ClaimCreate,
@@ -18,8 +19,11 @@ from server.models.schemas import (
     DecisionCreate,
     HeartbeatRequest,
     ReleaseRequest,
+    MergeForecastRequest,
+    ReplayRequest,
+    SituationalBriefRequest,
 )
-from server.services.paths import normalize_path, paths_overlap
+from server.services.paths import normalize_path
 
 
 def create_server(
@@ -213,150 +217,22 @@ def create_server(
 
     @mcp.tool()
     def get_brief(task: str, paths: list[str] | None = None) -> dict[str, Any]:
-        """Build a concise, rule-based brief from the current project ledger."""
-        def build_brief():
-            ledger = api.request(
-                "GET",
-                "/ledger",
-                params={"project_id": settings.project_id, "agent_id": agent_id},
-            )
-            notices = api.request(
-                "GET",
-                "/inbox",
-                params={
-                    "project_id": settings.project_id,
-                    "agent_id": agent_id,
-                    "unread_only": True,
-                    "mark_read": False,
-                    "limit": 20,
-                },
-            )
-            requested_paths = [normalize_path(path) for path in (paths or [])]
-            availability = None
-            if requested_paths:
-                body = ClaimCheck(
+        """Build a standard, deterministic brief for this bound project and agent."""
+        def build():
+            result = api.request(
+                "POST",
+                "/intelligence/brief",
+                json=SituationalBriefRequest(
                     project_id=settings.project_id,
                     agent_id=agent_id,
-                    paths=requested_paths,
-                    mode="exclusive",
-                )
-                availability = api.request(
-                    "POST",
-                    "/claims/check",
-                    json=body.model_dump(mode="json"),
-                )
+                    task=task,
+                    paths=paths or [],
+                    detail_level=BriefDetail.STANDARD,
+                ).model_dump(mode="json"),
+            )
+            return result["text"]
 
-            active_claims = ledger["claims"]
-            relevant_claims = active_claims
-            if requested_paths:
-                relevant_claims = [
-                    held
-                    for held in active_claims
-                    if any(
-                        paths_overlap(requested, claim_path["path"])
-                        for requested in requested_paths
-                        for claim_path in held["paths"]
-                    )
-                ]
-            lines = [
-                f"Task: {task}",
-                f"Project: {settings.project_id}",
-                f"Your agent session: {agent_id}",
-                "Active claims: "
-                + (
-                    "; ".join(
-                        f"{', '.join(path['path'] for path in held['paths'])} "
-                        f"({held['agent_id']}: {held['intent']})"
-                        for held in relevant_claims[:8]
-                    )
-                    or "none relevant"
-                ),
-            ]
-            if availability is not None:
-                lines.append(
-                    "Path check: "
-                    + ("available" if availability["allowed"] else "not available")
-                    + (f"; conflicts={availability['conflicts']}" if availability["conflicts"] else "")
-                )
-            other_agents = [
-                f"{agent['label']} ({agent['tool']})"
-                for agent in ledger["agents"]
-                if agent["id"] != agent_id
-                and any(claim["agent_id"] == agent["id"] for claim in active_claims)
-            ]
-            lines.append(
-                "Other active agents: "
-                + (", ".join(other_agents)[:600] if other_agents else "none")
-            )
-            lines.append(
-                "Recent interface changes: "
-                + (
-                    "; ".join(
-                        f"{contract['target']} ({contract['kind']}): {contract['expected_impact']}"
-                        for contract in ledger["contracts"][:5]
-                    )
-                    or "none"
-                )
-            )
-            lines.append(
-                "Unread notices: "
-                + (
-                    "; ".join(
-                        f"{notice['kind']}: {notice['payload']}" for notice in notices[:5]
-                    )
-                    or "none"
-                )
-            )
-            lines.append(
-                "Recent decisions: "
-                + (
-                    "; ".join(
-                        f"{decision['title']}: {decision['description']}"
-                        for decision in ledger["decisions"][:5]
-                    )
-                    or "none"
-                )
-            )
-            lines.append("Impact and claim information is advisory; confirm before editing.")
-            analysis_contracts = api.request(
-                "GET",
-                "/analysis/contracts",
-                params={"project_id": settings.project_id},
-            )
-            latest_changes = analysis_contracts.get("changes", [])
-            lines.append(
-                "Analyzed contract changes: "
-                + (
-                    "; ".join(
-                        f"{change['path']}::{change['symbol']} ({change['kind']})"
-                        for change in latest_changes[:5]
-                    )
-                    or "none detected in the latest analysis"
-                )
-            )
-            if requested_paths:
-                impact = api.request(
-                    "POST",
-                    "/analysis/blast-radius",
-                    json=BlastRadiusRequest(
-                        project_id=settings.project_id,
-                        changed_paths=requested_paths,
-                    ).model_dump(mode="json"),
-                )
-                lines.append(
-                    "Static dependency impact: "
-                    + (
-                        "; ".join(
-                            f"{item['path']} ({item['kind']}, depth {item['distance']})"
-                            for item in impact["affected_files"][:8]
-                        )
-                        or "no analyzed dependents found"
-                    )
-                    + f"; snapshot={impact['snapshot_id'] or 'not analyzed'}"
-                )
-            return "\n".join(lines)
-
-        return safe_tool(build_brief)
+        return safe_tool(build)
 
     @mcp.tool()
     def heartbeat(claim_id: str, lease_seconds: int | None = None) -> dict[str, Any]:
@@ -425,6 +301,96 @@ def create_server(
             lambda: api.request(
                 "GET",
                 "/analysis/contracts",
+                params={"project_id": settings.project_id},
+            )
+        )
+
+    @mcp.tool()
+    def forecast_merge(source_branch: str, target_branch: str | None = None) -> dict[str, Any]:
+        """Forecast Git and coordination risks without merging either branch."""
+        def forecast():
+            body = MergeForecastRequest(
+                project_id=settings.project_id,
+                source_branch=source_branch,
+                target_branch=target_branch,
+            )
+            return api.request(
+                "POST",
+                "/intelligence/merge-forecasts",
+                json=body.model_dump(mode="json"),
+            )
+
+        return safe_tool(forecast)
+
+    @mcp.tool()
+    def get_agent_reliability(period_days: int = 90) -> dict[str, Any]:
+        """Read the evidence-based reliability report for this bound agent."""
+        return safe_tool(
+            lambda: api.request(
+                "GET",
+                f"/intelligence/agents/{agent_id}/reliability",
+                params={"project_id": settings.project_id, "period_days": period_days},
+            )
+        )
+
+    @mcp.tool()
+    def replay_events(
+        after_event_id: int = 0,
+        through_event_id: int | None = None,
+        from_event_id: int | None = None,
+        from_timestamp: str | None = None,
+        to_timestamp: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Reconstruct historical project state from the immutable event log."""
+        def replay():
+            body = ReplayRequest(
+                project_id=settings.project_id,
+                after_event_id=after_event_id,
+                through_event_id=through_event_id,
+                from_event_id=from_event_id,
+                from_timestamp=from_timestamp,
+                to_timestamp=to_timestamp,
+                limit=limit,
+            )
+            return api.request(
+                "POST",
+                "/intelligence/replay",
+                json=body.model_dump(mode="json"),
+            )
+
+        return safe_tool(replay)
+
+    @mcp.tool()
+    def get_situational_brief(
+        task: str,
+        paths: list[str] | None = None,
+        detail_level: Literal["compact", "standard", "detailed"] = "standard",
+    ) -> dict[str, Any]:
+        """Build a task-scoped brief with claims, dependencies, risks, and actions."""
+        def brief():
+            body = SituationalBriefRequest(
+                project_id=settings.project_id,
+                agent_id=agent_id,
+                task=task,
+                paths=paths or [],
+                detail_level=detail_level,
+            )
+            return api.request(
+                "POST",
+                "/intelligence/brief",
+                json=body.model_dump(mode="json"),
+            )
+
+        return safe_tool(brief)
+
+    @mcp.tool()
+    def get_coordination_risks() -> dict[str, Any]:
+        """Read deduplicated, evidence-backed project coordination warnings."""
+        return safe_tool(
+            lambda: api.request(
+                "GET",
+                "/intelligence/coordination-risks",
                 params={"project_id": settings.project_id},
             )
         )
