@@ -198,11 +198,13 @@ Interactive OpenAPI documentation is available at `/docs`.
 | `GET` | `/events?project_id=...&since=0` | Replay project events in sequence order |
 | `POST` | `/webhooks/github` | Process HMAC-authenticated GitHub push, PR, and delete events |
 | `POST` | `/analysis` | Analyze the configured project checkout and save a snapshot |
-| `GET` | `/analysis/graph` | Retrieve the latest file/symbol dependency graph |
+| `GET` | `/analysis/graph` | Retrieve the filtered/paginated cross-language dependency graph |
+| `GET` | `/analysis/api-consumers` | List OpenAPI/FastAPI endpoints and cross-language consumers |
+| `GET` | `/analysis/contract-compatibility` | Inspect breaking vs compatible API/schema contract changes |
 | `GET` | `/analysis/dependencies` | Inspect direct imports and importers of one file |
 | `GET` | `/analysis/contracts` | Retrieve current contract changes and snapshot history |
 | `GET` | `/analysis/contracts/inspect` | Inspect the current public symbols for a file or symbol |
-| `POST` | `/analysis/blast-radius` | Calculate direct/transitive impacts and active claim owners |
+| `POST` | `/analysis/blast-radius` | Calculate cross-language direct/transitive impacts and claims |
 | `GET` | `/dashboard/overview` | Retrieve project-scoped dashboard data |
 | `GET` | `/dashboard/activity` | Retrieve sequenced project activity |
 | `GET` | `/stream` | Authenticated event-log SSE stream with replay cursor |
@@ -214,7 +216,8 @@ Interactive OpenAPI documentation is available at `/docs`.
 | `POST` | `/intelligence/verification` | Record an authenticated CLI verification result |
 | `POST` | `/intelligence/replay` | Reconstruct historical project state from events |
 | `POST` | `/intelligence/brief` | Generate a task-scoped coordination brief |
-| `GET` | `/intelligence/coordination-risks` | List active claim and dependency risks |
+| `POST` | `/intelligence/pre-claim-context` | Read-only ownership, dependency, and contract context before claiming |
+| `GET` | `/intelligence/coordination-risks` | List active claim, contract compatibility, and dependency risks |
 
 All endpoints other than `/healthz`, `/readyz`, `/dashboard`, `/static/*`, and `/webhooks/github` require
 `Authorization: Bearer <token>`. The webhook endpoint requires a valid
@@ -273,6 +276,14 @@ latency, concurrency, replay, and analysis measurements.
 - Concurrency (2/4/8/16 workers) & coordination benchmark: `python -m demo.phase9_benchmark`
 - Full Phase 9 architecture, experiment findings, and verification evidence: [`docs/phase9/results.md`](docs/phase9/results.md)
 
+### Phase 10 cross-language intelligence & scalability
+
+- Multi-language static analysis via Tree-sitter (`python`, `javascript`, `jsx`, `typescript`, `tsx`, `openapi`)
+- Reproducible breaking contract experiment: `python -m demo.phase10_experiments`
+- SQLite WAL & PostgreSQL multi-backend benchmark (2–64 workers): `python -m demo.phase10_benchmark`
+- Optional PostgreSQL backend guide: [`docs/phase10/postgresql-setup.md`](docs/phase10/postgresql-setup.md)
+- Complete Phase 10 architecture & results: [`docs/phase10/results.md`](docs/phase10/results.md)
+
 `docker compose up --build -d` runs a hardened non-root (`10001:10001`), read-only
 root container with `/readyz` health checks and a persistent `agentvcs-data` SQLite
 volume at `/data/agentvcs.db`. Initialize the container DB with
@@ -280,12 +291,14 @@ volume at `/data/agentvcs.db`. Initialize the container DB with
 
 ## Current limitations & license status
 
-Static analysis is Python-only and cannot resolve runtime-generated imports,
-dynamic dispatch, or prove that a statically visible import executes. Repository
+Static analysis covers Python, JavaScript, JSX, TypeScript, TSX, and OpenAPI 3.x documents
+without executing source files, and marks dynamic imports, dynamic HTTP URLs, and missing
+relative targets explicitly as unresolved rather than guessing runtime dispatch. Repository
 checkouts are operator-managed under a configured server root; webhooks do not
-automatically clone or refresh them. Analysis is bounded to 5,000 Python files,
-1 MB per file, and 50 MB of source text per run. AgentVCS is a single-process SQLite
-architecture and does not support horizontal scaling across shared network storage.
+automatically clone or refresh them. Analysis is bounded to 5,000 source files,
+1 MB per file, and 50 MB of source text per run. Single-node WAL SQLite remains the default
+and must not run across multi-writer network filesystems; optional PostgreSQL (`agentvcs[postgres]`)
+supports multi-process shared coordination serialized by an advisory write lock.
 GitHub Actions cannot access repository secrets in ordinary fork pull-request
 workflows, and AgentVCS does not map GitHub actors to human identities automatically.
 Real GitHub webhook delivery, Claude Code interactive LLM sessions, VS Code Copilot GUI
