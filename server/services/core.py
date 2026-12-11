@@ -840,6 +840,12 @@ class CoreService:
                         node["path"] == request.target or node["module"] == request.target
                     ):
                         changed_paths.append(node["path"])
+                    elif node["kind"] == "endpoint" and request.target in {
+                        node.get("endpoint_id"),
+                        node.get("id"),
+                        node.get("path"),
+                    }:
+                        changed_paths.append(node["id"])
                     elif node.get("name") in {request.target, request.target.rsplit(".", 1)[-1]}:
                         changed_paths.append(node["path"])
                 changed_paths = sorted(set(changed_paths))

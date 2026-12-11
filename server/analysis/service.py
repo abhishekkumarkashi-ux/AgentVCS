@@ -10,11 +10,13 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from server.analysis.graph import blast_radius, build_dependency_graph, compare_contracts
-from server.analysis.python_ast import (
+from server.analysis.js_ts_ast import analyze_js_ts_source
+from server.analysis.openapi import compare_endpoint_contracts, parse_openapi_source
+from server.analysis.python_ast import analyze_source
+from server.analysis.scanner import (
     ScannedSource,
-    analyze_source,
     is_excluded_path,
-    scan_python_sources,
+    scan_project_sources,
 )
 from server.services.core import (
     CoreService,
@@ -42,13 +44,13 @@ class AnalysisService:
     ) -> dict[str, Any]:
         with self.repository.read() as connection:
             self._require_project_member(connection, project_id, human_id)
-        sources = scan_python_sources(repository_root, exclusions)
+        sources = scan_project_sources(repository_root, exclusions)
         now_text = timestamp(self.clock())
         snapshot_id = new_id("an")
         with self.repository.transaction(immediate=True) as connection:
             self._require_project_member(connection, project_id, human_id)
             previous = connection.execute(
-                """SELECT id, contracts_json FROM analysis_runs
+                """SELECT id, graph_json, contracts_json FROM analysis_runs
                    WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1""",
                 (project_id,),
             ).fetchone()
@@ -77,6 +79,7 @@ class AnalysisService:
             }
             deleted_files = sorted(set(cached) - set(current) - excluded_cached)
             graph = build_dependency_graph(current)
+            previous_graph = json.loads(previous["graph_json"]) if previous and previous["graph_json"] else {}
             previous_contracts = json.loads(previous["contracts_json"]) if previous else {}
             contracts = {
                 path: [
@@ -100,6 +103,29 @@ class AnalysisService:
                 contracts,
                 has_previous=previous is not None,
             )
+            endpoint_changes = compare_endpoint_contracts(
+                previous_graph.get("endpoints", []),
+                graph.get("endpoints", []),
+                has_previous=previous is not None,
+            )
+            for ep_change in endpoint_changes:
+                src = ep_change.get("source_file") or ""
+                if not src:
+                    continue
+                changes.append(
+                    {
+                        "path": src,
+                        "symbol": ep_change["endpoint_id"],
+                        "endpoint_id": ep_change["endpoint_id"],
+                        "kind": ep_change["kind"],
+                        "breaking": ep_change["breaking"],
+                        "confidence": ep_change.get("confidence", 0.9),
+                        "field": ep_change.get("field"),
+                        "before": ep_change.get("before"),
+                        "after": ep_change.get("after"),
+                    }
+                )
+            changes.sort(key=lambda item: (item["path"], item["symbol"], item["kind"]))
             change_paths = sorted({change["path"] for change in changes})
             impacts_by_path = {
                 path: (
@@ -243,6 +269,7 @@ class AnalysisService:
         if scanned.error:
             return {
                 "path": scanned.path,
+                "language": scanned.language,
                 "module": Path(scanned.path).with_suffix("").as_posix().replace("/", "."),
                 "syntax_error": None,
                 "analysis_error": scanned.error,
@@ -250,6 +277,10 @@ class AnalysisService:
                 "imports": [],
                 "calls": [],
             }
+        if scanned.language in {"javascript", "jsx", "typescript", "tsx"}:
+            return analyze_js_ts_source(scanned.path, scanned.source or "", language=scanned.language)
+        if scanned.language == "openapi":
+            return parse_openapi_source(scanned.path, scanned.source or "")
         return analyze_source(scanned.path, scanned.source or "")
 
     def get_graph(self, project_id: str, human_id: str) -> dict[str, Any]:
@@ -275,12 +306,31 @@ class AnalysisService:
         dependencies = [
             self._edge_with_path(edge)
             for edge in graph["edges"]
-            if edge["source"] == file_node and edge["type"] in {"import", "from_import"}
+            if edge["source"] == file_node
+            and edge["type"] in {
+                "import",
+                "from_import",
+                "type_import",
+                "re_export",
+                "require",
+                "component_usage",
+                "consumes_endpoint",
+            }
         ]
         dependents = [
             self._edge_with_path(edge)
             for edge in graph["edges"]
-            if edge["target"] == file_node and edge["type"] in {"import", "from_import"}
+            if edge["target"] == file_node
+            and edge["type"] in {
+                "import",
+                "from_import",
+                "type_import",
+                "re_export",
+                "require",
+                "component_usage",
+                "implements_endpoint",
+                "uses_schema",
+            }
         ]
         return {
             "snapshot_id": graph["snapshot_id"],
