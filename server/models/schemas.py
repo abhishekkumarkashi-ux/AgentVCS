@@ -95,7 +95,8 @@ class ClaimCreate(BaseModel):
     @classmethod
     def validate_paths(cls, paths: list[str]) -> list[str]:
         normalized = [normalize_path(path) for path in paths]
-        if len(set(normalized)) != len(normalized):
+        dedup_keys = [path.rstrip("/") for path in normalized]
+        if len(set(dedup_keys)) != len(dedup_keys):
             raise ValueError("paths must not contain duplicates after normalization")
         return normalized
 
@@ -110,7 +111,8 @@ class ClaimCheck(BaseModel):
     @classmethod
     def validate_paths(cls, paths: list[str]) -> list[str]:
         normalized = [normalize_path(path) for path in paths]
-        if len(set(normalized)) != len(normalized):
+        dedup_keys = [path.rstrip("/") for path in normalized]
+        if len(set(dedup_keys)) != len(dedup_keys):
             raise ValueError("paths must not contain duplicates after normalization")
         return normalized
 

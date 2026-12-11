@@ -118,9 +118,9 @@ never in the hook or repository config.
 
 The reusable workflow at
 `.github/workflows/agentvcs-verify.yml` runs for pull requests and supports
-`workflow_call`. It checks out full history, installs the project, validates its
-configuration, and verifies the PR base-to-head changes. Configure repository
-variables:
+`workflow_call`. Before checking out full history or installing the CLI, it checks
+whether all three settings (`AGENTVCS_SERVER_URL`, `AGENTVCS_PROJECT_ID`, and
+`AGENTVCS_TOKEN`) are configured. Configure repository variables:
 
 - `AGENTVCS_SERVER_URL`
 - `AGENTVCS_PROJECT_ID`
@@ -133,13 +133,16 @@ to a human who is a member of the configured project. The configured tool and la
 must identify the agent whose claims should count as the verifier's own claims.
 The workflow does not accept a caller-supplied agent ID.
 
-For pull requests from forks, GitHub does not expose repository secrets to the
-standard `pull_request` workflow. Such runs will report missing credentials rather
-than silently skip enforcement. Use an organization-approved credential strategy
-or a trusted `workflow_call` from a protected workflow; do not switch to
-`pull_request_target` without a separately reviewed design. AgentVCS currently
-does not map GitHub actors to human tokens automatically, so multi-agent teams must
-coordinate the verification identity and claims explicitly.
+When all three settings are present, the workflow executes full PR base-to-head
+ownership verification via `avcs verify --mode all`. When any of the three settings
+is absent (such as on repositories without a hosted AgentVCS server, or pull requests
+from forks where GitHub withholds repository secrets from standard `pull_request`
+workflows), it exits `0` and logs a `::notice::` stating that ownership verification
+was skipped because no hosted AgentVCS server is configured, without printing any
+secret values. Normal test and Docker CI jobs in `.github/workflows/tests.yml` remain
+mandatory. Teams enforcing strict merge gating on fork PRs should pair branch
+protection with a trusted `workflow_call` flow rather than switching to
+`pull_request_target` without a separately reviewed design.
 
 ## GitHub webhooks
 

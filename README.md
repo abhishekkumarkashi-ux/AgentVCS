@@ -224,8 +224,10 @@ All endpoints other than `/healthz`, `/readyz`, `/dashboard`, `/static/*`, and `
 ## Claim behavior
 
 - Paths are repository-relative POSIX paths. Absolute paths and `..` traversal are
-  rejected. Directory claims use a trailing slash, such as `src/`.
-- A directory prefix overlaps files beneath it. Exact file paths overlap themselves.
+  rejected. Windows separators (`\`) are normalized to `/`, and directory paths
+  (`src/` or `src`) consistently overlap descendant files beneath them.
+- A directory prefix overlaps files beneath it (whether or not a trailing slash is
+  present). Sibling prefixes such as `backend` and `backend_v2/routes.py` do not collide.
 - Exclusive/exclusive overlap is contested and writes no claim.
 - Exclusive/shared and shared/exclusive overlap is granted with a warning.
 - Shared/shared overlap is granted without warning.
@@ -262,6 +264,14 @@ Install development dependencies, then run the temporary two-session MCP workflo
 Both use scripted MCP stdio clients, not autonomous LLM agents, and operate on isolated temporary copies. Run
 `python -m demo.benchmark --iterations 200 --warmup 20 --suite extended` for local
 latency, concurrency, replay, and analysis measurements.
+
+### Phase 9 real-world validation & multi-agent collaboration
+
+- Validation application: `demo/phase9_task_manager/` (FastAPI + SQLite backend, React + Vite frontend)
+- Reproducible multi-agent Codex CLI runner: `python -m demo.phase9_codex_collab`
+- Conflict, contract-change, E2E, recovery & security suite: `python -m demo.phase9_experiments`
+- Concurrency (2/4/8/16 workers) & coordination benchmark: `python -m demo.phase9_benchmark`
+- Full Phase 9 architecture, experiment findings, and verification evidence: [`docs/phase9/results.md`](docs/phase9/results.md)
 
 `docker compose up --build -d` runs a hardened non-root (`10001:10001`), read-only
 root container with `/readyz` health checks and a persistent `agentvcs-data` SQLite

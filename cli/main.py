@@ -85,12 +85,13 @@ def _fail(error: Exception, *, code: int = 1) -> None:
 
 def _expand_paths(paths: list[str]) -> list[str]:
     expanded: list[str] = []
+    cwd = Path.cwd()
     for path in paths:
         if not any(char in path for char in "*?["):
-            expanded.append(normalize_path(path))
+            expanded.append(normalize_path(path, root=cwd))
             continue
         spec = pathspec.PathSpec.from_lines("gitignore", [path])
-        matches = sorted(normalize_path(match) for match in spec.match_tree_files(Path.cwd()))
+        matches = sorted(normalize_path(match, root=cwd) for match in spec.match_tree_files(cwd))
         if not matches:
             raise ValueError(f"path pattern matched no files: {path}")
         expanded.extend(matches)

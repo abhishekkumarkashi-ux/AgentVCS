@@ -20,7 +20,12 @@ from server.services.core import (
     ForbiddenError,
     NotFoundError,
 )
-from server.services.paths import normalize_path, paths_overlap
+from server.services.paths import (
+    is_directory_path,
+    normalize_directory_path,
+    normalize_path,
+    paths_overlap,
+)
 from server.storage.sqlite_repo import SQLiteRepository
 
 
@@ -229,8 +234,59 @@ def test_invalid_protected_paths_are_rejected(pattern):
 def test_path_normalization_and_non_prefix_siblings():
     assert normalize_path("./src\\auth.py") == "src/auth.py"
     assert normalize_path("src/auth/") == "src/auth/"
+    assert normalize_path("backend\\.") == "backend/"
+    assert normalize_directory_path("backend") == "backend/"
+    assert normalize_directory_path(".\\backend\\sub") == "backend/sub/"
     assert paths_overlap("src/", "src/auth.py")
+    assert paths_overlap("backend", "backend/routes.py")
+    assert paths_overlap("backend/routes.py", "backend")
     assert not paths_overlap("src/auth.py", "src/authentication.py")
+    assert not paths_overlap("backend", "backend_v2/routes.py")
+    assert not paths_overlap("backend/routes.py", "backend/routes.py.bak")
+
+
+@pytest.mark.parametrize(
+    ("held_path", "requested_path"),
+    [
+        ("backend/routes.py", "backend"),
+        ("backend", "backend/routes.py"),
+        ("backend/api/routes.py", "backend"),
+        ("backend", "backend/api/routes.py"),
+        ("backend\\", "backend/routes.py"),
+        ("backend\\routes.py", "backend"),
+        (".\\backend\\routes.py", "./backend/routes.py"),
+        ("backend\\.", "backend/sub/handler.py"),
+        ("backend", "backend/"),
+    ],
+)
+def test_directory_and_cross_platform_path_overlap_regression(ledger, held_path, requested_path):
+    first = ledger["service"].claim(
+        claim_request(ledger, ledger["agent_one"], paths=[held_path]),
+        ledger["human_one"]["id"],
+    )
+    second = ledger["service"].claim(
+        claim_request(ledger, ledger["agent_two"], paths=[requested_path]),
+        ledger["human_two"]["id"],
+    )
+    assert first.status == ClaimResultStatus.GRANTED
+    assert second.status == ClaimResultStatus.CONTESTED
+    assert second.conflicts[0].held_by.agent == ledger["agent_one"].id
+
+
+def test_normalize_path_distinguishes_files_and_directories(tmp_path: Path):
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "Makefile").write_text("all:\n", encoding="utf-8")
+    assert normalize_path("backend", root=tmp_path) == "backend/"
+    assert normalize_path("Makefile", root=tmp_path) == "Makefile"
+    assert is_directory_path("backend", root=tmp_path) is True
+    assert is_directory_path("Makefile", root=tmp_path) is False
+    with pytest.raises(ValidationError):
+        ClaimCreate(
+            project_id="p_1",
+            agent_id="a_1",
+            paths=["backend", "backend/"],
+            intent="duplicate normalized base path",
+        )
 
 
 def test_expired_claim_becomes_stale_and_is_taken_over(ledger):

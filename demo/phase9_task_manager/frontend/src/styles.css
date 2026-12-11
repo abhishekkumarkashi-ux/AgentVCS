@@ -1,0 +1,40 @@
+:root {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #e8f0f7;
+  background: #0d1620;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+.container { max-width: 1040px; margin: 0 auto; padding: 24px 18px 48px; }
+.topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
+.eyebrow { margin: 0 0 4px; color: #6de0bd; font-size: 0.72rem; letter-spacing: 0.12em; font-weight: 700; }
+h1, h2 { margin: 0; }
+.card { background: #14212e; border: 1px solid #273746; border-radius: 10px; padding: 18px; }
+.auth-card { max-width: 440px; }
+.stack { display: grid; gap: 12px; }
+.row { display: flex; gap: 10px; align-items: center; }
+.between { justify-content: space-between; }
+.tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+label { display: grid; gap: 4px; color: #b5c4d0; font-size: 0.85rem; }
+input, textarea, select { padding: 8px 10px; border-radius: 6px; border: 1px solid #2b3e4f; background: #0c141d; color: #e8f0f7; font: inherit; }
+button { padding: 8px 14px; border-radius: 6px; border: 0; background: #6de0bd; color: #072017; font-weight: 700; cursor: pointer; }
+button.secondary { background: #1a3730; color: #6de0bd; border: 1px solid #357664; }
+button.danger { background: #6f2626; color: #ffd7d7; }
+.alert { padding: 10px 14px; border-radius: 8px; background: #4a1c1c; border: 1px solid #a64646; margin-bottom: 16px; }
+.summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+.stat { background: #14212e; border: 1px solid #273746; border-radius: 10px; padding: 14px; display: grid; gap: 4px; }
+.stat span { color: #9ab0c2; font-size: 0.8rem; }
+.stat strong { font-size: 1.4rem; }
+.grid { display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }
+.task-list { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 10px; }
+.task-item { border: 1px solid #273746; border-radius: 8px; padding: 12px; background: #0f1a24; }
+.task-row { display: flex; justify-content: space-between; gap: 14px; align-items: center; }
+.task-actions { display: flex; gap: 8px; align-items: center; }
+.muted { color: #9ab0c2; }
+.meta { color: #7e95a8; font-size: 0.78rem; }
+.badge { border: 1px solid #2e6d5b; border-radius: 999px; padding: 6px 12px; color: #6de0bd; }
+@media (max-width: 780px) {
+  .grid, .summary { grid-template-columns: 1fr 1fr; }
+  .task-row { flex-direction: column; align-items: stretch; }
+}

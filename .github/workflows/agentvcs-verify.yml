@@ -28,30 +28,41 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-      - name: Install AgentVCS CLI
-        run: python -m pip install -e .
-      - name: Validate required configuration
+      - name: Check AgentVCS server configuration
+        id: config
         env:
           AGENTVCS_SERVER_URL: ${{ vars.AGENTVCS_SERVER_URL }}
           AGENTVCS_PROJECT_ID: ${{ vars.AGENTVCS_PROJECT_ID }}
           AGENTVCS_TOKEN: ${{ secrets.AGENTVCS_TOKEN }}
         run: |
           missing=()
-          [[ -n "$AGENTVCS_SERVER_URL" ]] || missing+=("AGENTVCS_SERVER_URL repository variable")
-          [[ -n "$AGENTVCS_PROJECT_ID" ]] || missing+=("AGENTVCS_PROJECT_ID repository variable")
-          [[ -n "$AGENTVCS_TOKEN" ]] || missing+=("AGENTVCS_TOKEN repository secret")
-          if (( ${#missing[@]} )); then
-            printf 'Missing required AgentVCS configuration: %s\n' "${missing[*]}" >&2
-            exit 2
+          [[ -n "$AGENTVCS_SERVER_URL" ]] || missing+=("AGENTVCS_SERVER_URL")
+          [[ -n "$AGENTVCS_PROJECT_ID" ]] || missing+=("AGENTVCS_PROJECT_ID")
+          [[ -n "$AGENTVCS_TOKEN" ]] || missing+=("AGENTVCS_TOKEN")
+          if (( ${#missing[@]} > 0 )); then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            msg="AgentVCS ownership verification skipped because no hosted AgentVCS server is configured (missing: ${missing[*]})."
+            echo "::notice::${msg}"
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
           fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.config.outputs.configured == 'true'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        if: steps.config.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install AgentVCS CLI
+        if: steps.config.outputs.configured == 'true'
+        run: python -m pip install -e .
       - name: Verify pull request changes
+        if: steps.config.outputs.configured == 'true'
         env:
           AGENTVCS_SERVER_URL: ${{ vars.AGENTVCS_SERVER_URL }}
           AGENTVCS_PROJECT_ID: ${{ vars.AGENTVCS_PROJECT_ID }}
