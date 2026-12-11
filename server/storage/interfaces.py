@@ -4,6 +4,10 @@ from contextlib import AbstractContextManager
 from typing import Any, Protocol
 
 
+class DatabaseIntegrityError(Exception):
+    """Backend-neutral database constraint violation raised by repository adapters."""
+
+
 class Transaction(Protocol):
     def execute(self, sql: str, parameters: tuple[Any, ...] = ()) -> Any: ...
 

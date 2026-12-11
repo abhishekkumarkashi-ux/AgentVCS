@@ -20,7 +20,7 @@ from server.observability import (
     resolve_correlation_id,
 )
 from server.services.core import CoreService
-from server.storage.sqlite_repo import SQLiteRepository
+from server.storage.factory import create_repository
 from server.version import __version__
 
 
@@ -29,7 +29,7 @@ def _env_flag(name: str) -> bool:
 
 
 def create_app(database: str | None = None) -> FastAPI:
-    repository = SQLiteRepository(database or database_path())
+    repository = create_repository(database)
     disable_docs = _env_flag("AGENTVCS_DISABLE_DOCS")
     application = FastAPI(
         title="AgentVCS",

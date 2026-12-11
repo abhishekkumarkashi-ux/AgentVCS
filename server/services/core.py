@@ -36,7 +36,7 @@ from server.models.schemas import (
     NoticeRead,
 )
 from server.services.paths import normalize_path, normalize_policy_pattern, paths_overlap, policy_matches
-from server.storage.interfaces import Repository, Transaction
+from server.storage.interfaces import DatabaseIntegrityError, Repository, Transaction
 
 DEFAULT_LEASE_SECONDS = 1800
 ACTIVE_CLAIM_STATUSES = ("active",)
@@ -138,7 +138,7 @@ class CoreService:
                     {"name": project_name, "repo_url": None, "initialized": True},
                     now,
                 )
-        except sqlite3.IntegrityError as exc:
+        except (sqlite3.IntegrityError, DatabaseIntegrityError) as exc:
             raise DuplicateError("initial project or administrator could not be created") from exc
         human = {"id": human_id, "name": human_name, "is_admin": True}
         project = ProjectRead(
@@ -193,7 +193,7 @@ class CoreService:
                     {"label": "initial"},
                     created_at,
                 )
-        except sqlite3.IntegrityError as exc:
+        except (sqlite3.IntegrityError, DatabaseIntegrityError) as exc:
             raise DuplicateError("human could not be created due to a duplicate record") from exc
         return {"id": human_id, "name": name, "is_admin": is_admin}, token
 
@@ -563,7 +563,7 @@ class CoreService:
                     {"name": request.name, "repo_url": request.repo_url},
                     created_at,
                 )
-        except sqlite3.IntegrityError as exc:
+        except (sqlite3.IntegrityError, DatabaseIntegrityError) as exc:
             raise DuplicateError("a project with this name and repository URL already exists") from exc
         return ProjectRead(
             id=project_id,
@@ -730,7 +730,7 @@ class CoreService:
                     "INSERT INTO path_policies (project_id, pattern, policy) VALUES (?, ?, 'protected')",
                     (project_id, pattern),
                 )
-            except sqlite3.IntegrityError as exc:
+            except (sqlite3.IntegrityError, DatabaseIntegrityError) as exc:
                 raise DuplicateError(f"protected path {pattern!r} is already configured") from exc
             self._append_event(
                 connection,

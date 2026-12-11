@@ -25,6 +25,9 @@ class SQLiteRepository:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 30000")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        if self.database_path != ":memory:":
+            connection.execute("PRAGMA synchronous = NORMAL")
         return connection
 
     def initialize(self) -> None:
@@ -77,3 +80,7 @@ class SQLiteRepository:
             yield connection
         finally:
             connection.close()
+
+    def close(self) -> None:
+        """Close pooled resources (connections are per-context in SQLiteRepository)."""
+        return None

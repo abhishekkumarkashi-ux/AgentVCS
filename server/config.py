@@ -8,9 +8,16 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 
+def is_postgres_url(value: str | None) -> bool:
+    if not value:
+        return False
+    lowered = value.strip().lower()
+    return lowered.startswith("postgresql://") or lowered.startswith("postgres://")
+
+
 def _resolve_sqlite_url(database_url: str) -> str:
     if not database_url.startswith("sqlite:///"):
-        raise ValueError("AgentVCS supports only sqlite:/// database URLs")
+        raise ValueError("AgentVCS sqlite URLs must start with sqlite:///")
     path = database_url[len("sqlite:///"):]
     if not path:
         raise ValueError("AGENTVCS_DATABASE_URL must include a SQLite database path")
@@ -19,14 +26,34 @@ def _resolve_sqlite_url(database_url: str) -> str:
     return str(Path(path).expanduser().resolve())
 
 
-def database_path() -> str:
+def database_target(database_override: str | None = None) -> tuple[str, str]:
+    """Return `(backend, target)` where backend is `'sqlite'` or `'postgresql'`."""
+    if database_override:
+        if is_postgres_url(database_override):
+            return "postgresql", database_override.strip()
+        if database_override == ":memory:":
+            return "sqlite", ":memory:"
+        return "sqlite", str(Path(database_override).expanduser().resolve())
+
     configured_path = os.environ.get("AGENTVCS_DATABASE_PATH")
     if configured_path:
         if configured_path == ":memory:":
-            return configured_path
-        return str(Path(configured_path).expanduser().resolve())
+            return "sqlite", ":memory:"
+        return "sqlite", str(Path(configured_path).expanduser().resolve())
+
     database_url = os.environ.get("AGENTVCS_DATABASE_URL", "sqlite:///./agentvcs.db")
-    return _resolve_sqlite_url(database_url)
+    if is_postgres_url(database_url):
+        return "postgresql", database_url.strip()
+    return "sqlite", _resolve_sqlite_url(database_url)
+
+
+def database_path() -> str:
+    backend, target = database_target()
+    if backend != "sqlite":
+        raise ValueError(
+            "database_path() applies only to SQLite; AGENTVCS_DATABASE_URL points to PostgreSQL"
+        )
+    return target
 
 
 def sanitize_url(value: str | None) -> str | None:
@@ -47,41 +74,45 @@ def database_diagnostics(database_override: str | None = None) -> dict[str, Any]
     """Inspect the effective SQLite configuration without creating a DB or exposing secrets."""
     path_env = os.environ.get("AGENTVCS_DATABASE_PATH")
     url_env = os.environ.get("AGENTVCS_DATABASE_URL")
+    backend, resolved_target = database_target(database_override)
     if database_override:
-        effective = (
-            ":memory:"
-            if database_override == ":memory:"
-            else str(Path(database_override).expanduser().resolve())
-        )
+        effective = sanitize_url(resolved_target) if backend == "postgresql" else resolved_target
         source = "cli_option"
     elif path_env:
-        effective = ":memory:" if path_env == ":memory:" else str(Path(path_env).expanduser().resolve())
+        effective = resolved_target
         source = "AGENTVCS_DATABASE_PATH"
     elif url_env:
-        effective = _resolve_sqlite_url(url_env)
+        effective = sanitize_url(resolved_target) if backend == "postgresql" else resolved_target
         source = "AGENTVCS_DATABASE_URL"
     else:
-        effective = str(Path("./agentvcs.db").resolve())
+        effective = resolved_target
         source = "default"
 
     conflict = False
     conflict_detail: str | None = None
     if not database_override and path_env and url_env:
         resolved_path_env = ":memory:" if path_env == ":memory:" else str(Path(path_env).expanduser().resolve())
-        resolved_url_env = _resolve_sqlite_url(url_env)
-        if resolved_path_env != resolved_url_env:
+        if is_postgres_url(url_env):
             conflict = True
             conflict_detail = (
                 f"AGENTVCS_DATABASE_PATH ({resolved_path_env}) overrides "
-                f"AGENTVCS_DATABASE_URL ({resolved_url_env})"
+                f"AGENTVCS_DATABASE_URL ({sanitize_url(url_env)})"
             )
+        else:
+            resolved_url_env = _resolve_sqlite_url(url_env)
+            if resolved_path_env != resolved_url_env:
+                conflict = True
+                conflict_detail = (
+                    f"AGENTVCS_DATABASE_PATH ({resolved_path_env}) overrides "
+                    f"AGENTVCS_DATABASE_URL ({resolved_url_env})"
+                )
 
     exists = False
     size_bytes: int | None = None
     journal_mode: str | None = None
     migrations: list[str] = []
-    if effective != ":memory:":
-        db_file = Path(effective)
+    if backend == "sqlite" and resolved_target != ":memory:":
+        db_file = Path(resolved_target)
         exists = db_file.is_file()
         if exists:
             size_bytes = db_file.stat().st_size
@@ -105,6 +136,7 @@ def database_diagnostics(database_override: str | None = None) -> dict[str, Any]
                 journal_mode = "unavailable"
 
     return {
+        "backend": backend,
         "effective_database_path": effective,
         "source": source,
         "agentvcs_database_path_set": bool(path_env),

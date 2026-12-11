@@ -17,7 +17,7 @@ from cli.git_config import GitConfigError, load_git_settings
 from cli.hooks import install_precommit, uninstall_precommit
 from agentvcs_mcp.config import MCPConfigError, load_config
 from agentvcs_mcp.server import diagnose_mcp
-from server.config import database_diagnostics, database_path, sanitize_url
+from server.config import database_diagnostics, database_target, sanitize_url
 from server.models.schemas import AgentCreate, ClaimCheck, ClaimCreate, ProjectCreate
 from server.services.core import AgentVCSError, CoreService
 from server.services.paths import normalize_path
@@ -27,6 +27,7 @@ from server.storage.backup import (
     restore_sqlite_backup,
     verify_sqlite_backup,
 )
+from server.storage.factory import create_repository
 from server.storage.sqlite_repo import SQLiteRepository
 from server.version import __version__
 from cli.verification import verify_repository
@@ -106,12 +107,13 @@ def init_ledger(
 ) -> None:
     """Create the local database, initial administrator, and first project."""
     try:
-        resolved_database = database or database_path()
-        service = CoreService(SQLiteRepository(resolved_database))
+        backend, resolved_database = database_target(database)
+        service = CoreService(create_repository(resolved_database))
         human, token, project = service.initialize(project_name, human_name)
-    except (AgentVCSError, sqlite3.Error, ValueError) as error:
+    except (AgentVCSError, sqlite3.Error, ValueError, RuntimeError) as error:
         _fail(error)
-    typer.echo(f"Initialized AgentVCS database at {resolved_database}")
+    display_target = sanitize_url(resolved_database) if backend == "postgresql" else resolved_database
+    typer.echo(f"Initialized AgentVCS database at {display_target}")
     typer.echo(f"Project ID: {project.id}")
     typer.echo(f"Administrator ID: {human['id']}")
     typer.echo(f"Administrator token (store securely; shown once): {token}")
@@ -630,9 +632,11 @@ def recover_admin_token_cmd(
         typer.Option("--confirm", help="Confirm local administrator token recovery without prompt"),
     ] = False,
 ) -> None:
-    """Trusted local recovery: issue a new administrator token directly against SQLite."""
-    target_database = database or database_path()
-    if target_database != ":memory:" and not Path(target_database).expanduser().exists():
+    """Trusted local recovery: issue a new administrator token directly against SQLite or PostgreSQL."""
+    backend, target_database = database_target(database)
+    is_pg = backend == "postgresql"
+    display_target = sanitize_url(target_database) if is_pg else target_database
+    if not is_pg and target_database != ":memory:" and not Path(target_database).expanduser().exists():
         _fail(
             ValueError(
                 f"database does not exist at {target_database}; "
@@ -641,17 +645,17 @@ def recover_admin_token_cmd(
         )
     if not confirm:
         typer.confirm(
-            f"Issue a new administrator token in {target_database}?",
+            f"Issue a new administrator token in {display_target}?",
             abort=True,
         )
     try:
-        service = CoreService(SQLiteRepository(target_database))
+        service = CoreService(create_repository(target_database))
         admin, token_record, token, revoked_ids = service.recover_admin_token(
             human_id=human_id,
             label=label,
             revoke_existing=not keep_existing,
         )
-    except (AgentVCSError, sqlite3.Error, ValueError) as error:
+    except (AgentVCSError, sqlite3.Error, ValueError, RuntimeError) as error:
         _fail(error)
     typer.echo(f"Recovered administrator: {admin['name']} ({admin['id']})")
     typer.echo(f"Token ID: {token_record['id']}")
@@ -687,7 +691,11 @@ def db_backup_cmd(
 ) -> None:
     """Create and verify a consistent SQLite online backup."""
     try:
-        source = database or database_path()
+        backend, source = database_target(database)
+        if backend == "postgresql":
+            raise ValueError(
+                "SQLite online backup is only supported for SQLite databases; use pg_dump for PostgreSQL"
+            )
         report = create_sqlite_backup(source, output)
     except (FileExistsError, FileNotFoundError, sqlite3.Error, ValueError, OSError) as error:
         _fail(error)
@@ -723,7 +731,13 @@ def db_restore_cmd(
     ] = False,
 ) -> None:
     """Restore a verified SQLite backup into a target database path."""
-    target = database or database_path()
+    backend, target = database_target(database)
+    if backend == "postgresql":
+        _fail(
+            ValueError(
+                "SQLite restore is only supported for SQLite databases; use pg_restore for PostgreSQL"
+            )
+        )
     if Path(target).expanduser().exists() and not force:
         _fail(
             FileExistsError(
