@@ -4,7 +4,7 @@
 
 Verified inside a freshly created Python 3.12 virtual environment installed with `pip install .` (isolated temporary DB, zero dependency on repository root `agentvcs.db`):
 
-1. `avcs init --db <temp_db> --project-name clean-install-demo --agent-name setup-bot --json` initialized SQLite WAL (`journal_mode: "wal"`, `migration_count: 8`) and issued bootstrap admin token once.
+1. `avcs init --project-name clean-install-demo --human-name LeadAdmin --database <temp_db>` initialized SQLite WAL (`journal_mode: "wal"`, `migration_count: 8`) and issued the bootstrap admin token once.
 2. Started live `uvicorn` server on a free loopback port.
 3. Verified `avcs login`, `avcs human create` (separate developer account), `avcs project add-member`, `avcs agent register`, `avcs db info`, and `avcs doctor --strict` (`doctor_ok: true`, HTTP `/readyz` `200`, authenticated MCP session bound to registered agent).
 4. Verified both installed console scripts (`avcs --version` -> `avcs 0.1.0`, `avcs-mcp --version` -> `avcs-mcp 0.1.0`), then removed the temporary directory and virtual environment.
