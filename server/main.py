@@ -13,6 +13,7 @@ from server.analysis.service import AnalysisService
 from server.api.routes import router
 from server.config import database_path
 from server.intelligence.service import IntelligenceService
+from server.orchestration.service import OrchestrationService
 from server.observability import (
     MetricsRegistry,
     configure_logging,
@@ -45,6 +46,12 @@ def create_app(database: str | None = None) -> FastAPI:
     application.state.service = CoreService(repository)
     application.state.analysis_service = AnalysisService(repository)
     application.state.intelligence_service = IntelligenceService(repository)
+    application.state.orchestration_service = OrchestrationService(
+        repository,
+        core_service=application.state.service,
+        analysis_service=application.state.analysis_service,
+        intelligence_service=application.state.intelligence_service,
+    )
     application.state.logger = logger
     application.state.metrics = metrics
 
