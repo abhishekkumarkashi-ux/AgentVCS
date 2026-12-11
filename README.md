@@ -244,11 +244,13 @@ All endpoints other than `/healthz`, `/readyz`, `/dashboard`, `/static/*`, and `
 ## Database, backups, and tests
 
 SQLite runs in WAL mode with foreign keys enabled. Schema initialization and ordered migrations live in
-`server/storage/migrations/` (`001`–`007`). Claim checks, expiration sweeps, claim rows, notices,
+`server/storage/migrations/` (`001`–`008`). Claim checks, expiration sweeps, claim rows, notices,
 and corresponding events are committed together under `BEGIN IMMEDIATE`. Migration
 004 adds durable webhook delivery IDs and body digests for deduplication; 005 adds
 incremental Python analysis cache and snapshots; 006 adds event versioning and intelligence
-tables; 007 adds `human_tokens` and `auth_audit_events`. Use `avcs db backup`,
+tables; 007 adds `human_tokens` and `auth_audit_events`; 008 adds Phase 11 execution plans,
+tasks, dependencies, capability profiles, assignments, progress telemetry, bound approvals,
+and validation runs. Use `avcs db backup`,
 `avcs db verify-backup`, and `avcs db restore` for safe online SQLite backups (see
 [BACKUP_RESTORE.md](BACKUP_RESTORE.md)).
 
@@ -283,6 +285,14 @@ latency, concurrency, replay, and analysis measurements.
 - SQLite WAL & PostgreSQL multi-backend benchmark (2–64 workers): `python -m demo.phase10_benchmark`
 - Optional PostgreSQL backend guide: [`docs/phase10/postgresql-setup.md`](docs/phase10/postgresql-setup.md)
 - Complete Phase 10 architecture & results: [`docs/phase10/results.md`](docs/phase10/results.md)
+
+### Phase 11 autonomous orchestration & task execution
+
+- Goal decomposition, dependency-gated wave scheduling, explainable capability matching, atomic compare-and-swap assignment, stalled recovery, bound approvals, and allowlisted sandboxed validation (`server/orchestration/`)
+- Reproducible two-session MCP + QA demo: `python -m demo.phase11_orchestration_demo`
+- Orchestration benchmark suite (2–32 agents): `python -m demo.phase11_benchmark`
+- Dashboard Orchestration Center (`#orchestration-center`) and 16 identity-bound MCP tools
+- Architecture, security, benchmark & verification docs: [`docs/phase11/results.md`](docs/phase11/results.md)
 
 `docker compose up --build -d` runs a hardened non-root (`10001:10001`), read-only
 root container with `/readyz` health checks and a persistent `agentvcs-data` SQLite

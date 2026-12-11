@@ -27,6 +27,13 @@ from server.models.schemas import (
     ReplayRequest,
     SituationalBriefRequest,
 )
+from server.orchestration.schemas import (
+    AssignmentMode,
+    ExecutionPlanCreate,
+    TaskAssignRequest,
+    TaskProgressCreate,
+    TaskReviewSubmitRequest,
+)
 from server.services.paths import normalize_path
 from server.version import __version__
 
@@ -488,6 +495,194 @@ def create_server(
             lambda: api.request(
                 "GET",
                 "/intelligence/coordination-risks",
+                params={"project_id": settings.project_id},
+            )
+        )
+
+    @mcp.tool(annotations=stateful)
+    def create_execution_plan(
+        goal: str,
+        title: str | None = None,
+        request_approval: bool = True,
+    ) -> dict[str, Any]:
+        """Decompose a development goal into a draft/pending-approval task graph."""
+        def create_plan():
+            body = ExecutionPlanCreate(
+                project_id=settings.project_id,
+                title=title,
+                goal=goal,
+                request_approval=request_approval,
+            )
+            return api.request("POST", "/orchestration/plans", json=body.model_dump(mode="json"))
+
+        return safe_tool(create_plan)
+
+    @mcp.tool(annotations=read_only)
+    def get_execution_plan(plan_id: str) -> dict[str, Any]:
+        """Inspect an execution plan, its tasks, dependencies, and wave breakdown."""
+        return safe_tool(lambda: api.request("GET", f"/orchestration/plans/{plan_id}"))
+
+    @mcp.tool(annotations=read_only)
+    def preview_execution_plan(plan_id: str) -> dict[str, Any]:
+        """Read-only preview of parallel waves, recommended owners, and integration checkpoints."""
+        return safe_tool(lambda: api.request("GET", f"/orchestration/plans/{plan_id}/preview"))
+
+    @mcp.tool(annotations=stateful)
+    def approve_execution_plan(plan_id: str, approval_id: str | None = None) -> dict[str, Any]:
+        """Activate an execution plan using an approved bound governance approval (admin only)."""
+        return safe_tool(
+            lambda: api.request(
+                "POST",
+                f"/orchestration/plans/{plan_id}/activate",
+                json={"approval_id": approval_id} if approval_id else {},
+            )
+        )
+
+    @mcp.tool(annotations=stateful)
+    def pause_execution_plan(plan_id: str) -> dict[str, Any]:
+        """Pause scheduling and execution progress for an active plan."""
+        return safe_tool(lambda: api.request("POST", f"/orchestration/plans/{plan_id}/pause"))
+
+    @mcp.tool(annotations=stateful)
+    def resume_execution_plan(plan_id: str) -> dict[str, Any]:
+        """Resume a paused execution plan."""
+        return safe_tool(lambda: api.request("POST", f"/orchestration/plans/{plan_id}/resume"))
+
+    @mcp.tool(annotations=stateful)
+    def cancel_execution_plan(plan_id: str) -> dict[str, Any]:
+        """Cancel an execution plan and remaining incomplete tasks."""
+        return safe_tool(lambda: api.request("POST", f"/orchestration/plans/{plan_id}/cancel"))
+
+    @mcp.tool(annotations=read_only)
+    def get_ready_tasks(plan_id: str | None = None) -> dict[str, Any]:
+        """List ready, blocked, in-progress, review, and completed tasks for this project."""
+        params: dict[str, Any] = {"project_id": settings.project_id}
+        if plan_id:
+            params["plan_id"] = plan_id
+        return safe_tool(lambda: api.request("GET", "/orchestration/tasks/ready", params=params))
+
+    @mcp.tool(annotations=read_only)
+    def get_task_status(task_id: str) -> dict[str, Any]:
+        """Inspect task state, dependencies, progress history, and validation runs."""
+        return safe_tool(lambda: api.request("GET", f"/orchestration/tasks/{task_id}"))
+
+    @mcp.tool(annotations=stateful)
+    def report_task_progress(
+        task_id: str,
+        event_kind: Literal[
+            "started",
+            "progress_update",
+            "files_modified",
+            "claim_acquired",
+            "blocker_reported",
+            "blocker_cleared",
+            "tests_executed",
+            "heartbeat",
+            "failed",
+        ],
+        summary: str,
+        files_modified: list[str] | None = None,
+        blocker_reason: str | None = None,
+        lease_seconds: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Record an attributed, optionally idempotent progress or heartbeat update for this agent."""
+        def report():
+            body = TaskProgressCreate(
+                agent_id=agent_id,
+                event_kind=event_kind,
+                summary=summary,
+                files_modified=files_modified or [],
+                blocker_reason=blocker_reason,
+                lease_seconds=lease_seconds,
+                idempotency_key=idempotency_key,
+            )
+            return api.request(
+                "POST",
+                f"/orchestration/tasks/{task_id}/progress",
+                json=body.model_dump(mode="json"),
+            )
+
+        return safe_tool(report)
+
+    @mcp.tool(annotations=stateful)
+    def submit_task_for_review(
+        task_id: str,
+        summary: str,
+        validation_commands: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Submit an assigned task for review after running allowlisted validation checks."""
+        def submit():
+            body = TaskReviewSubmitRequest(
+                agent_id=agent_id,
+                summary=summary,
+                validation_commands=validation_commands or [],
+            )
+            return api.request(
+                "POST",
+                f"/orchestration/tasks/{task_id}/submit-review",
+                json=body.model_dump(mode="json"),
+            )
+
+        return safe_tool(submit)
+
+    @mcp.tool(annotations=read_only)
+    def get_agent_capabilities() -> dict[str, Any]:
+        """List declared skills, workloads, availability, and measured metrics for project agents."""
+        return safe_tool(
+            lambda: api.request(
+                "GET",
+                "/orchestration/capabilities",
+                params={"project_id": settings.project_id},
+            )
+        )
+
+    @mcp.tool(annotations=read_only)
+    def recommend_task_assignment(task_id: str) -> dict[str, Any]:
+        """Compute explainable agent assignment scores and conflict checks for a task."""
+        return safe_tool(lambda: api.request("GET", f"/orchestration/tasks/{task_id}/recommend"))
+
+    @mcp.tool(annotations=stateful)
+    def assign_task(
+        task_id: str,
+        target_agent_id: str | None = None,
+        mode: Literal["recommended", "manual", "auto_approved"] = "recommended",
+        lease_seconds: int = 1800,
+        approval_id: str | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Assign an eligible task atomically (defaults to the current agent session)."""
+        def do_assign():
+            body = TaskAssignRequest(
+                agent_id=target_agent_id or agent_id,
+                mode=AssignmentMode(mode),
+                lease_seconds=lease_seconds,
+                approval_id=approval_id,
+                reason=reason,
+            )
+            return api.request(
+                "POST",
+                f"/orchestration/tasks/{task_id}/assign",
+                json=body.model_dump(mode="json"),
+            )
+
+        return safe_tool(do_assign)
+
+    @mcp.tool(annotations=read_only)
+    def get_orchestration_risks(plan_id: str | None = None) -> dict[str, Any]:
+        """Inspect cross-language integration risks, contract breaks, and checkpoint readiness."""
+        params: dict[str, Any] = {"project_id": settings.project_id}
+        if plan_id:
+            params["plan_id"] = plan_id
+        return safe_tool(lambda: api.request("GET", "/orchestration/risks", params=params))
+
+    @mcp.tool(annotations=read_only)
+    def get_recovery_recommendations() -> dict[str, Any]:
+        """Detect stalled, unavailable, blocked, or expired tasks and safe recovery strategies."""
+        return safe_tool(
+            lambda: api.request(
+                "GET",
+                "/orchestration/recovery",
                 params={"project_id": settings.project_id},
             )
         )

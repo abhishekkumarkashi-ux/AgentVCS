@@ -89,6 +89,9 @@ def translate_sqlite_sql_to_postgres(sql: str) -> tuple[str, str | None]:
     elif re.match(r"^\s*INSERT\s+INTO\s+auth_audit_events\b", rewritten, flags=re.IGNORECASE) and "RETURNING" not in rewritten.upper():
         rewritten = rewritten.rstrip().rstrip(";") + " RETURNING id"
         returning_col = "id"
+    elif re.match(r"^\s*INSERT\s+INTO\s+orchestration_events\b", rewritten, flags=re.IGNORECASE) and "RETURNING" not in rewritten.upper():
+        rewritten = rewritten.rstrip().rstrip(";") + " RETURNING id"
+        returning_col = "id"
 
     return rewritten, returning_col
 

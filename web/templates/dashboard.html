@@ -185,6 +185,86 @@
         </section>
       </div>
 
+      <section class="panel" id="orchestration-center">
+        <div class="section-heading">
+          <div><p class="eyebrow">PHASE 11 ORCHESTRATION CENTER</p><h2>Autonomous task plans, scheduling &amp; governance</h2></div>
+          <div class="inline-controls">
+            <label class="compact-label">Agent
+              <select id="orch-agent-filter">
+                <option value="">All agents</option>
+              </select>
+            </label>
+            <label class="compact-label">Status
+              <select id="orch-status-filter">
+                <option value="">All statuses</option>
+                <option value="ready">ready</option>
+                <option value="assigned">assigned</option>
+                <option value="in_progress">in_progress</option>
+                <option value="blocked">blocked</option>
+                <option value="review">review</option>
+                <option value="completed">completed</option>
+                <option value="failed">failed</option>
+                <option value="proposed">proposed</option>
+              </select>
+            </label>
+            <label class="compact-label">Priority
+              <select id="orch-priority-filter">
+                <option value="">All priorities</option>
+                <option value="high">High (&gt;= 80)</option>
+                <option value="medium">Medium (50–79)</option>
+                <option value="low">Low (&lt; 50)</option>
+              </select>
+            </label>
+            <label class="compact-label">Risk
+              <select id="orch-risk-filter">
+                <option value="">All risks</option>
+                <option value="critical">critical</option>
+                <option value="high">high</option>
+                <option value="medium">medium</option>
+                <option value="low">low</option>
+              </select>
+            </label>
+            <label class="compact-label">Language
+              <select id="orch-language-filter">
+                <option value="">All languages</option>
+                <option value="python">Python</option>
+                <option value="javascript">JavaScript</option>
+                <option value="typescript">TypeScript/TSX</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <form id="orch-plan-form" class="inline-form">
+          <label>Development goal<input id="orch-goal-input" required autocomplete="off" placeholder="Build priority tasks backend API, frontend UI, and tests"></label>
+          <button type="submit" class="secondary">Generate plan</button>
+        </form>
+        <p id="orch-plan-summary" class="muted">Submit a goal to decompose tasks cleanly. Execution requires explicit admin approval.</p>
+        <div id="orchestration-dag" class="graph" role="img" aria-label="Task dependency graph"></div>
+        <div class="columns intelligence-columns">
+          <div>
+            <h3>Execution plans &amp; tasks</h3>
+            <div id="orchestration-plans" class="item-list"></div>
+            <div id="orchestration-tasks" class="item-list"></div>
+          </div>
+          <div>
+            <h3>Agent capabilities &amp; assignment recommendations</h3>
+            <div id="orchestration-capabilities" class="item-list"></div>
+            <div id="orchestration-recommendations" class="item-list"></div>
+          </div>
+        </div>
+        <div class="columns intelligence-columns">
+          <div>
+            <h3>Human approval queue</h3>
+            <div id="orchestration-approvals" class="item-list"></div>
+          </div>
+          <div>
+            <h3>Stalled task recovery &amp; integration risks</h3>
+            <div id="orchestration-recovery" class="item-list"></div>
+            <div id="orchestration-risks" class="item-list"></div>
+          </div>
+        </div>
+      </section>
+
       <section class="panel">
         <div class="section-heading">
           <div><p class="eyebrow">SEQUENCED EVENT LOG</p><h2>Collaboration timeline &amp; live activity</h2></div>
