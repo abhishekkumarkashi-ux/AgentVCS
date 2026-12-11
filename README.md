@@ -224,8 +224,10 @@ All endpoints other than `/healthz`, `/readyz`, `/dashboard`, `/static/*`, and `
 ## Claim behavior
 
 - Paths are repository-relative POSIX paths. Absolute paths and `..` traversal are
-  rejected. Directory claims use a trailing slash, such as `src/`.
-- A directory prefix overlaps files beneath it. Exact file paths overlap themselves.
+  rejected. Windows separators (`\`) are normalized to `/`, and directory paths
+  (`src/` or `src`) consistently overlap descendant files beneath them.
+- A directory prefix overlaps files beneath it (whether or not a trailing slash is
+  present). Sibling prefixes such as `backend` and `backend_v2/routes.py` do not collide.
 - Exclusive/exclusive overlap is contested and writes no claim.
 - Exclusive/shared and shared/exclusive overlap is granted with a warning.
 - Shared/shared overlap is granted without warning.

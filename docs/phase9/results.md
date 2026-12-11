@@ -25,11 +25,11 @@ AgentVCS Phase 9 validated real-world multi-agent collaboration over a Team Task
 
 | Check | Platform | Result |
 |---|---|---|
-| `python -m pytest -q` (root suite incl. `tests/test_phase9_validation.py`) | Windows Python 3.12.10 | **114 passed** |
+| `python -m pytest -q` (root suite incl. `tests/test_phase9_validation.py`) | Windows Python 3.12.10 | **124 passed** |
 | `python -m pytest demo/sample_project -q` | Windows Python 3.12.10 | **4 passed** |
 | `python -m pytest demo/phase9_task_manager/backend/tests -q` | Windows Python 3.12.10 | **2 passed** |
 | `npm test` & `vite build` (`demo/phase9_task_manager/frontend`) | Windows Node v24.12.0 | **3 passed**, Vite built (`35 modules`) |
-| `python -m pytest -o addopts="" -q` (incl. live JS/FastAPI/Vite E2E test) | Linux `python:3.12-slim` container | **114 passed** |
+| `python -m pytest -o addopts="" -q` (incl. live JS/FastAPI/Vite E2E test) | Linux `python:3.12-slim` container | **124 passed** |
 | `python -m pytest -q demo/sample_project` | Linux `python:3.12-slim` container | **4 passed** |
 | `python -m pytest -q demo/phase9_task_manager/backend/tests` | Linux `python:3.12-slim` container | **2 passed** |
 | Hardened Docker build + `/readyz` + `avcs init` + container restart persistence | Docker Desktop Linux | **Verified** (`docker-p9-persist` survived `docker restart`) |
@@ -39,6 +39,6 @@ AgentVCS Phase 9 validated real-world multi-agent collaboration over a Team Task
 ## 5. Known Limitations Documented in Phase 9
 
 1. **Python-only static AST analysis:** `AnalysisService` detects `backend/schemas.py` -> `backend/routes.py` / `repository.py` / `auth.py` / `app.py` / `test_task_manager_api.py`, but does not detect JavaScript/JSX frontend consumers (`frontend/src/api/client.js`). Cross-tier route notifications rely on declaring API-route targets (`GET /api/tasks`).
-2. **Trailing-slash directory claims:** `paths_overlap` matches directory children only when claimed with a trailing `/` (e.g. `backend/`), whereas `backend` is treated as a file path.
+2. **Resolved during Phase 9 final validation — directory overlap without trailing slash:** `paths_overlap` and `normalize_path` now ensure both `backend` and `backend/` consistently overlap child files (`backend/routes.py`) across Windows and POSIX separators, while distinguishing existing directories from regular files when repository root context is provided.
 3. **Single-node SQLite coordination:** Reliable up to 16 concurrent threads in benchmark (`0.0` error rate), not multi-host horizontally scalable.
 4. **External interactive clients:** Claude Code live LLM session and VS Code Copilot GUI chat remain unverified due to absent credentials/GUI.

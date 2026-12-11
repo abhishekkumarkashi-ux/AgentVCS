@@ -25,7 +25,8 @@ def test_phase9_conflict_prevention_experiments() -> None:
     assert result["same_file_conflict_status"] == "contested"
     assert result["child_blocked_by_parent_dir"] == "contested"
     assert result["parent_dir_blocked_by_child_file"] == "contested"
-    assert result["bare_name_without_trailing_slash_status"] == "granted"
+    assert result["bare_dir_blocked_by_child_file"] == "contested"
+    assert result["sibling_dir_granted"] == "granted"
     assert result["heartbeat_extended"] is True
     assert result["expired_lease_takeover_status"] == "granted"
     assert result["explicit_release_reclaim_status"] == "granted"

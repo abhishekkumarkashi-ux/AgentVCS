@@ -175,13 +175,24 @@ def run_conflict_experiments() -> dict[str, Any]:
                 project_id=project.id,
                 agent_id=a_frontend.id,
                 paths=["backend"],
-                intent="Bare path without trailing slash is treated as a file name, not directory prefix",
+                intent="Parent directory path without trailing slash overlaps child claim backend/routes.py",
             ),
             h_frontend["id"],
         )
-        assert c_bare_name_rule.status == ClaimResultStatus.GRANTED
-        if c_bare_name_rule.claim_id:
-            service.release(c_bare_name_rule.claim_id, a_frontend.id, h_frontend["id"], summary="Rule check cleanup")
+        assert c_bare_name_rule.status == ClaimResultStatus.CONTESTED
+
+        c_sibling_dir = service.claim(
+            ClaimCreate(
+                project_id=project.id,
+                agent_id=a_frontend.id,
+                paths=["backend_v2/routes.py"],
+                intent="Non-overlapping sibling directory does not collide with backend",
+            ),
+            h_frontend["id"],
+        )
+        assert c_sibling_dir.status == ClaimResultStatus.GRANTED
+        if c_sibling_dir.claim_id:
+            service.release(c_sibling_dir.claim_id, a_frontend.id, h_frontend["id"], summary="Sibling check cleanup")
 
         # 3. Heartbeat renewal extends lease cleanly
         hb = service.heartbeat(c_file.claim_id, a_backend.id, h_backend["id"], lease_seconds=300)
@@ -254,7 +265,8 @@ def run_conflict_experiments() -> dict[str, Any]:
             "same_file_conflict_status": c_same_conflict.status.value,
             "child_blocked_by_parent_dir": c_child_blocked.status.value,
             "parent_dir_blocked_by_child_file": c_parent_blocked.status.value,
-            "bare_name_without_trailing_slash_status": c_bare_name_rule.status.value,
+            "bare_dir_blocked_by_child_file": c_bare_name_rule.status.value,
+            "sibling_dir_granted": c_sibling_dir.status.value,
             "heartbeat_extended": hb.lease_expires_at > c_file.lease_expires_at,
             "expired_lease_takeover_status": c_takeover.status.value,
             "explicit_release_reclaim_status": c_reclaimed.status.value,
