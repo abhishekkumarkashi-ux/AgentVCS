@@ -1,0 +1,162 @@
+"""Phase 10 cross-language analysis, security bounds, and coordination intelligence tests."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from demo.phase10_experiments import run_phase10_contract_experiment
+from server.analysis.graph import blast_radius, build_dependency_graph
+from server.analysis.js_ts_ast import analyze_js_ts_source
+from server.analysis.openapi import parse_openapi_source
+from server.analysis.scanner import scan_project_sources
+from server.analysis.service import AnalysisService
+from server.intelligence.service import IntelligenceService
+from server.models.schemas import AgentCreate, ClaimCreate, ClaimMode
+from server.services.core import CoreService
+from server.storage.sqlite_repo import SQLiteRepository
+
+
+def test_task_manager_breaking_priority_contract_experiment_end_to_end() -> None:
+    report = run_phase10_contract_experiment()
+    assert report["baseline_files"] >= 15
+    assert report["languages"].get("python", 0) >= 6
+    assert report["languages"].get("javascript", 0) >= 1
+    assert report["languages"].get("typescript", 0) >= 1
+    assert report["languages"].get("tsx", 0) >= 1
+    assert report["languages"].get("openapi", 0) >= 1
+
+    assert report["pre_claim_routes_safe"] is False
+    assert report["pre_claim_app_safe"] is True
+    assert "frontend/src/api/client.js" in report["api_consumers_for_get_tasks"]
+    assert report["compatibility_summary"]["breaking_count"] >= 1
+    assert report["compatibility_summary"]["affected_consumer_count"] >= 1
+
+    assert "frontend/src/api/client.js" in report["blast_affected_paths"]
+    assert "frontend/src/App.jsx" in report["blast_affected_paths"]
+    assert "frontend/src/components/TaskList.jsx" in report["blast_affected_paths"]
+    assert "frontend/src/components/TaskPriorityBadge.tsx" in report["ts_blast_affected_paths"]
+    assert "frontend/src/components/TaskList.jsx" in report["ts_blast_affected_paths"]
+    assert "frontend/src/App.jsx" in report["ts_blast_affected_paths"]
+    assert "frontend/src/api/client.js" in report["blast_cross_language"]
+    assert "frontend/tests/client.test.mjs" in report["blast_affected_tests"]
+    assert len(report["blast_affected_agents"]) >= 1
+
+    assert any(
+        notice["kind"] == "interface_change_detected"
+        for notice in report["frontend_inbox_notices"]
+    )
+    assert "shared_api_contract_conflict" in report["coordination_risk_types"]
+
+
+def test_js_ts_parser_extracts_imports_reexports_jsx_and_unresolved_without_execution(tmp_path: Path) -> None:
+    marker = tmp_path / "executed.txt"
+    js_ts = f"""
+import type {{ TaskPriority }} from "../types/task";
+import {{ createApiClient }} from "../api/client.js";
+export {{ formatPriorityLabel }} from "../types/task";
+import "./styles.css";
+
+async function loadDynamic(name: string) {{
+  const dyn = await import(name);
+  await fetch(name);
+  return dyn;
+}}
+
+export function TaskView() {{
+  void loadDynamic("x");
+  void createApiClient();
+  return <TaskPriorityBadge priority="high" />;
+}}
+// side-effect probe that must NEVER execute:
+throw new Error("boom {marker}");
+"""
+    parsed = analyze_js_ts_source("frontend/src/components/TaskView.tsx", js_ts, language="tsx")
+    assert parsed["language"] == "tsx"
+    assert not marker.exists()
+    import_kinds = {imp["kind"]: imp for imp in parsed["imports"]}
+    assert "type_import" in import_kinds
+    assert "re_export" in import_kinds
+    assert any(comp["name"] == "TaskPriorityBadge" for comp in parsed["components_used"])
+    assert any(u["kind"] == "dynamic_import" for u in parsed["unresolved"])
+    assert any(u["kind"] == "dynamic_api_url" for u in parsed["unresolved"])
+
+
+def test_malformed_js_ts_and_openapi_and_oversized_scanner_fail_safely(tmp_path: Path) -> None:
+    checkout = tmp_path / "repo"
+    checkout.mkdir()
+    (checkout / "broken.ts").write_text("export function broken( { => return ;;;", encoding="utf-8")
+    (checkout / "openapi.json").write_text("{not valid json", encoding="utf-8")
+    (checkout / "huge.js").write_text("const x = 1;\n" * 120_000, encoding="utf-8")  # > 1 MB
+
+    scanned = scan_project_sources(checkout)
+    assert scanned["huge.js"].error is not None
+
+    parsed_ts = analyze_js_ts_source(
+        "broken.ts",
+        (checkout / "broken.ts").read_text(encoding="utf-8"),
+        language="typescript",
+    )
+    assert parsed_ts["syntax_error"] is not None
+
+    parsed_openapi = parse_openapi_source("openapi.json", "{not valid json")
+    assert parsed_openapi["syntax_error"] is not None
+    assert parsed_openapi["endpoints"] == []
+
+
+def test_cross_language_graph_explicitly_marks_unresolved_specifiers(tmp_path: Path) -> None:
+    analyses = {
+        "frontend/src/index.ts": analyze_js_ts_source(
+            "frontend/src/index.ts",
+            "import { missing } from './does_not_exist';\nimport 'react';\n",
+            language="typescript",
+        )
+    }
+    graph = build_dependency_graph(analyses)
+    assert any(edge["resolution"] == "unresolved" for edge in graph["edges"])
+    assert any(item["target"] == "./does_not_exist" for item in graph["unresolved"])
+    # Package imports like 'react' are external rather than falsely unresolved relative files
+    assert any(edge["resolution"] == "external" for edge in graph["edges"])
+    br = blast_radius(graph, ["frontend/src/index.ts"], depth=3)
+    assert br["changed_files"] == ["frontend/src/index.ts"]
+
+
+def test_pre_claim_context_separates_hard_conflicts_from_advisory_risks(tmp_path: Path) -> None:
+    repo = SQLiteRepository(str(tmp_path / "preclaim.db"))
+    core = CoreService(repo)
+    analysis = AnalysisService(repo)
+    intelligence = IntelligenceService(repo)
+
+    admin, _, project = core.initialize("sep-risks", "Admin")
+    agent_a = core.register_agent(AgentCreate(project_id=project.id, tool="codex", label="a"), admin["id"])
+
+    checkout = tmp_path / "checkout"
+    (checkout / "shared").mkdir(parents=True)
+    (checkout / "shared" / "types.ts").write_text("export interface Item { id: string; }\n", encoding="utf-8")
+    (checkout / "consumer.ts").write_text("import { Item } from './shared/types';\nexport const x = 1;\n", encoding="utf-8")
+
+    core.claim(
+        ClaimCreate(
+            project_id=project.id,
+            agent_id=agent_a.id,
+            paths=["shared/types.ts"],
+            mode=ClaimMode.EXCLUSIVE,
+            intent="Refactor shared types",
+        ),
+        admin["id"],
+    )
+    analysis.analyze_project(project.id, admin["id"], checkout)
+
+    # Hard conflict on shared/types.ts directly
+    hard = intelligence.pre_claim_context(project.id, admin["id"], ["shared/types.ts"])
+    assert hard["safe_to_claim"] is False
+    assert hard["hard_conflicts"]
+
+    # Consumer file is NOT claimed, so safe_to_claim is True, while advisory dependency risk warns owner exists
+    advisory = intelligence.pre_claim_context(project.id, admin["id"], ["consumer.ts"])
+    assert advisory["safe_to_claim"] is True
+    assert not advisory["hard_conflicts"]
+    assert advisory["active_dependent_claims"]
+    assert advisory["advisory_dependency_risks"]
