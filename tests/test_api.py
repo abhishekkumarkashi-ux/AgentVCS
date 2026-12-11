@@ -699,3 +699,26 @@ def test_phase10_cross_language_endpoints_and_project_isolation(tmp_path, monkey
         headers=outsider_headers,
         json={"project_id": project.id, "paths": ["frontend/src/client.js"]},
     ).status_code == 403
+
+
+def test_dashboard_serves_phase10_cross_language_controls_with_csp(tmp_path):
+    app = create_app(str(tmp_path / "dash_p10.db"))
+    client = TestClient(app)
+
+    html = client.get("/dashboard")
+    assert html.status_code == 200
+    assert "script-src 'self'" in html.headers.get("Content-Security-Policy", "")
+    for element_id in (
+        "graph-language-filter",
+        "graph-dependency-filter",
+        "api-consumers",
+        "contract-compatibility",
+        "risk-agent-filter",
+        "risk-severity-filter",
+    ):
+        assert element_id in html.text
+
+    js = client.get("/static/dashboard.js")
+    assert js.status_code == 200
+    assert "/analysis/api-consumers" in js.text
+    assert "/analysis/contract-compatibility" in js.text
