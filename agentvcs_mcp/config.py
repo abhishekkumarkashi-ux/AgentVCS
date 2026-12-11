@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -24,8 +25,15 @@ class MCPSettings(BaseModel):
     @classmethod
     def validate_server_url(cls, value: str) -> str:
         normalized = value.rstrip("/")
-        if not normalized.startswith(("http://", "https://")):
-            raise ValueError("server_url must start with http:// or https://")
+        parsed = urlsplit(normalized)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            raise ValueError("server_url must be an HTTP(S) URL without embedded credentials")
         return normalized
 
 

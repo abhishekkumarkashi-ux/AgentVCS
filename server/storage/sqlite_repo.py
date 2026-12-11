@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import os
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -51,6 +52,10 @@ class SQLiteRepository:
                     raise
         finally:
             connection.close()
+        if os.name == "posix" and self.database_path != ":memory:":
+            db_file = Path(self.database_path)
+            if db_file.exists() and db_file.stat().st_uid == os.getuid():
+                os.chmod(db_file, 0o600)
 
     @contextmanager
     def transaction(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:

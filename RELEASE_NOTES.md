@@ -1,8 +1,16 @@
-# AgentVCS Release Notes — `0.1.0` (Phase 7 Release Candidate)
+# AgentVCS Release Notes — `0.1.0` (Phase 8 Release Candidate)
 
 ## Summary
 
-AgentVCS `0.1.0` completes Phase 7 (Production Readiness, Real AI Agent Integration, and Release Engineering) on top of Phases 1–6 (core claim ledger, MCP stdio server, Git enforcement & webhooks, Python AST analysis & dashboard/SSE, merge forecasting & replay, and sample app/Docker baseline).
+AgentVCS `0.1.0` completes Phase 7 (Production Readiness, Real AI Agent Integration, and Release Engineering) and Phase 8 (Release Engineering, Developer Adoption, and Real-World Validation) on top of Phases 1–6.
+
+## Phase 8 Highlights
+
+- **Centralized Versioning & Packaging:** Single version source of truth in `server/version.py` (`0.1.0`), `avcs --version`, `avcs-mcp --version`, `build` + `twine check` validation, clean-wheel virtual environment verification, `CHANGELOG.md`, `CONTRIBUTING.md`, and `docs/release-process.md`.
+- **Developer Onboarding & Client Guides:** Added `docs/getting-started.md`, `docs/installation.md`, `docs/configuration.md`, `docs/codex-integration.md`, `docs/claude-code-integration.md`, and `docs/vscode-copilot-integration.md`.
+- **Unified Diagnostics (`avcs doctor`):** Single command inspecting runtime versions, SQLite configuration, `/healthz`, `/readyz`, `/auth/me`, and MCP connectivity without exposing credentials.
+- **Backend / Frontend Multi-Agent Demo:** Added `python -m demo.multi_agent_demo`, `tests/test_multi_agent_demo.py`, and `docs/multi-agent-demo.md`.
+- **Security & Dependency Verification:** Rejected embedded URL credentials in `MCPSettings.validate_server_url`, restricted POSIX SQLite files to `0o600`, and verified zero known dependency CVEs via `pip-audit`.
 
 ## Phase 7 Highlights
 

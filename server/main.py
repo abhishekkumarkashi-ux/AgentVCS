@@ -21,6 +21,7 @@ from server.observability import (
 )
 from server.services.core import CoreService
 from server.storage.sqlite_repo import SQLiteRepository
+from server.version import __version__
 
 
 def _env_flag(name: str) -> bool:
@@ -33,7 +34,7 @@ def create_app(database: str | None = None) -> FastAPI:
     application = FastAPI(
         title="AgentVCS",
         description="A shared claims ledger and enforcement layer for AI coding agents.",
-        version="0.1.0",
+        version=__version__,
         docs_url=None if disable_docs else "/docs",
         redoc_url=None if disable_docs else "/redoc",
         openapi_url=None if disable_docs else "/openapi.json",

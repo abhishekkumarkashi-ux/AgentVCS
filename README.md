@@ -7,14 +7,15 @@ multiple coding agents. The ledger holds intent; Git holds source code.
 
 ## Status
 
-Phases 1–7 are implemented (release candidate `0.1.0`):
+Phases 1–8 are implemented (release candidate `0.1.0`):
 
 - **Phases 1–3:** Atomic claims/leases, protected paths, REST API, `avcs` CLI, ordered event log, authenticated MCP stdio server, Git ownership verification, pre-commit hooks, GitHub Actions enforcement, and signed webhooks.
 - **Phases 4–6:** Bounded Python AST analysis, incremental dependency graphs, contract impact notices, authenticated dashboard/SSE, read-only merge forecasting, reliability evidence, historical replay, situational briefs, sample project, scripted demo, and benchmark tools.
 - **Phase 7:** Multi-token administrative lifecycle (creation, rotation, revocation, audit log, and trusted local admin recovery), database consistency diagnostics (`avcs db info`), real Codex CLI MCP stdio verification, hardened CI/CD workflows, security headers/CSP, `/readyz` + `/metrics` + structured JSON logs + correlation IDs, online SQLite backup/restore (`avcs db backup`/`restore`), hardened Docker Compose deployment, and end-to-end acceptance tests.
+- **Phase 8:** Centralized SemVer (`server/version.py`), `avcs --version`, `avcs-mcp --version`, wheel/sdist build & clean-venv install validation, unified `avcs doctor`, realistic backend/frontend scripted multi-agent demonstration (`python -m demo.multi_agent_demo`), `pip-audit` dependency scan, and complete developer/client documentation.
 
-See the Phase 7 release documentation:
-[ARCHITECTURE.md](ARCHITECTURE.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [SECURITY.md](SECURITY.md) · [BACKUP_RESTORE.md](BACKUP_RESTORE.md) · [MCP_SETUP.md](MCP_SETUP.md) · [RELEASE_NOTES.md](RELEASE_NOTES.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
+See the documentation index:
+[Getting Started](docs/getting-started.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [SECURITY.md](SECURITY.md) · [BACKUP_RESTORE.md](BACKUP_RESTORE.md) · [MCP_SETUP.md](MCP_SETUP.md) · [Multi-Agent Demo](docs/multi-agent-demo.md) · [Release Process](docs/release-process.md) · [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASE_NOTES.md](RELEASE_NOTES.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 
 ## Requirements and installation
 
@@ -254,9 +255,11 @@ python -m pytest
 
 ## Demo, benchmark, and deployment
 
-Install development dependencies, then run the temporary two-session MCP workflow
-with `python -m demo.run_demo`. It uses scripted clients, not autonomous LLM agents,
-and copies the sample project before making changes. Run
+Install development dependencies, then run the temporary two-session MCP workflows:
+- `python -m demo.multi_agent_demo` (backend/frontend contract, conflict, AST blast-radius, forecast, release, and project tests)
+- `python -m demo.run_demo` (sample project acceptance script)
+
+Both use scripted MCP stdio clients, not autonomous LLM agents, and operate on isolated temporary copies. Run
 `python -m demo.benchmark --iterations 200 --warmup 20 --suite extended` for local
 latency, concurrency, replay, and analysis measurements.
 
@@ -265,7 +268,7 @@ root container with `/readyz` health checks and a persistent `agentvcs-data` SQL
 volume at `/data/agentvcs.db`. Initialize the container DB with
 `docker compose exec agentvcs avcs init`. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
-## Current limitations
+## Current limitations & license status
 
 Static analysis is Python-only and cannot resolve runtime-generated imports,
 dynamic dispatch, or prove that a statically visible import executes. Repository
@@ -275,7 +278,9 @@ automatically clone or refresh them. Analysis is bounded to 5,000 Python files,
 architecture and does not support horizontal scaling across shared network storage.
 GitHub Actions cannot access repository secrets in ordinary fork pull-request
 workflows, and AgentVCS does not map GitHub actors to human identities automatically.
-Hosted GitHub Actions execution, real GitHub webhook delivery, Claude Code interactive
-LLM sessions, VS Code Copilot GUI sessions, and third-party penetration testing remain
-external verification items. For shared deployments, place TLS and access control in
-front of the service, configure backups, and distribute human tokens securely.
+Real GitHub webhook delivery, Claude Code interactive LLM sessions, VS Code Copilot GUI
+sessions, and third-party penetration testing remain external verification items. For
+shared deployments, place TLS and access control in front of the service, configure
+backups, and distribute human tokens securely.
+
+**License status:** No `LICENSE` file is currently committed to this repository; maintainers should add an explicit license before public distribution.

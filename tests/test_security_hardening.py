@@ -94,3 +94,31 @@ def test_events_endpoint_sanitizes_url_credentials_and_enforces_isolation(tmp_pa
         )
         assert events.status_code == 200
         assert "supersecret" not in events.text
+
+
+def test_mcp_config_rejects_embedded_credentials_in_server_url():
+    import pytest
+    from agentvcs_mcp.config import MCPConfigError, load_config
+
+    with pytest.raises(MCPConfigError, match="server_url"):
+        load_config(
+            environ={
+                "AGENTVCS_TOKEN": "tok-123",
+                "AGENTVCS_PROJECT_ID": "p_demo",
+                "AGENTVCS_SERVER_URL": "https://user:secret@example.test",
+            }
+        )
+
+
+def test_sqlite_db_file_permissions_restricted_on_posix(tmp_path):
+    import os
+    import stat
+    from server.storage.sqlite_repo import SQLiteRepository
+
+    db_file = tmp_path / "perm.db"
+    SQLiteRepository(db_file)
+    if os.name == "posix":
+        mode = stat.S_IMODE(db_file.stat().st_mode)
+        assert mode == 0o600
+    else:
+        assert db_file.exists()

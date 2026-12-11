@@ -1,18 +1,23 @@
 """Typer command-line interface for the AgentVCS ledger."""
 
 import json
+import os
+import platform
 import sqlite3
+import subprocess
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import pathspec
 import typer
 
 from cli.client import LedgerClient, LedgerClientError, LedgerUnavailableError
 from cli.git_config import GitConfigError, load_git_settings
 from cli.hooks import install_precommit, uninstall_precommit
+from agentvcs_mcp.config import MCPConfigError, load_config
 from agentvcs_mcp.server import diagnose_mcp
-from server.config import database_diagnostics, database_path
+from server.config import database_diagnostics, database_path, sanitize_url
 from server.models.schemas import AgentCreate, ClaimCheck, ClaimCreate, ProjectCreate
 from server.services.core import AgentVCSError, CoreService
 from server.services.paths import normalize_path
@@ -23,6 +28,7 @@ from server.storage.backup import (
     verify_sqlite_backup,
 )
 from server.storage.sqlite_repo import SQLiteRepository
+from server.version import __version__
 from cli.verification import verify_repository
 
 app = typer.Typer(help="Coordinate AI coding agents through the AgentVCS ledger.")
@@ -44,6 +50,28 @@ app.add_typer(db_app, name="db")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(git_app, name="git")
 app.add_typer(hooks_app, name="hooks")
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"avcs {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main_callback(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            "-V",
+            callback=_version_callback,
+            is_eager=True,
+            help="Show the AgentVCS version and exit.",
+        ),
+    ] = False,
+) -> None:
+    """AgentVCS command-line interface."""
 
 
 def _client() -> LedgerClient:
@@ -721,6 +749,118 @@ def mcp_doctor_cmd() -> None:
     except (LedgerClientError, ValueError) as error:
         _fail(error, code=2)
     typer.echo(json.dumps(report, indent=2))
+
+
+@app.command("doctor")
+def doctor_cmd(
+    database: Annotated[
+        str | None,
+        typer.Option(help="Optional SQLite database path override"),
+    ] = None,
+    strict: Annotated[
+        bool,
+        typer.Option("--strict", help="Exit non-zero if API is unreachable or token/MCP is unconfigured"),
+    ] = False,
+) -> None:
+    """Run safe local, database, API, auth, and MCP diagnostics without exposing secrets."""
+    issues: list[str] = []
+    git_version: str | None = None
+    try:
+        git_proc = subprocess.run(
+            ["git", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if git_proc.returncode == 0:
+            git_version = git_proc.stdout.strip()
+        else:
+            issues.append("git executable returned non-zero status")
+    except OSError:
+        issues.append("git executable not found on PATH")
+
+    try:
+        db_info = database_diagnostics(database)
+        if db_info["configuration_conflict"]:
+            issues.append("database configuration conflict between AGENTVCS_DATABASE_PATH and AGENTVCS_DATABASE_URL")
+    except ValueError as error:
+        db_info = {"error": str(error)}
+        issues.append(f"invalid database configuration: {error}")
+
+    server_url = sanitize_url(os.environ.get("AGENTVCS_SERVER_URL", "http://127.0.0.1:8000"))
+    api_info: dict[str, object] = {"server_url": server_url, "reachable": False}
+    if server_url:
+        try:
+            with httpx.Client(base_url=server_url, timeout=3.0) as http:
+                health_resp = http.get("/healthz")
+                ready_resp = http.get("/readyz")
+                api_info["reachable"] = True
+                api_info["healthz_status"] = health_resp.status_code
+                api_info["readyz_status"] = ready_resp.status_code
+                try:
+                    api_info["readyz"] = ready_resp.json()
+                except ValueError:
+                    api_info["readyz"] = None
+                if ready_resp.status_code != 200:
+                    issues.append(f"API /readyz returned HTTP {ready_resp.status_code}")
+        except httpx.HTTPError as error:
+            api_info["error"] = str(error)
+            if strict:
+                issues.append(f"API server unreachable at {server_url}")
+    else:
+        issues.append("AGENTVCS_SERVER_URL is not a valid HTTP(S) URL")
+
+    token_set = bool(os.environ.get("AGENTVCS_TOKEN"))
+    auth_info: dict[str, object] = {"token_configured": token_set}
+    if token_set and api_info.get("reachable"):
+        try:
+            with _client() as client:
+                identity = client.request("GET", "/auth/me")
+            auth_info["authenticated"] = True
+            auth_info["human_id"] = identity["id"]
+            auth_info["is_admin"] = bool(identity["is_admin"])
+        except LedgerClientError as error:
+            auth_info["authenticated"] = False
+            auth_info["error"] = str(error)
+            issues.append(f"authentication check failed: {error}")
+    elif strict and not token_set:
+        issues.append("AGENTVCS_TOKEN is not set")
+
+    mcp_info: dict[str, object] = {"status": "skipped"}
+    try:
+        mcp_settings = load_config()
+    except MCPConfigError as error:
+        mcp_info["reason"] = str(error)
+        if strict:
+            issues.append(f"MCP configuration incomplete: {error}")
+    else:
+        if api_info.get("reachable"):
+            try:
+                mcp_report = diagnose_mcp(mcp_settings)
+                mcp_info = {"status": "ok", "agent_session_id": mcp_report["agent_session_id"], "project_id": mcp_report["project_id"]}
+            except (LedgerClientError, ValueError) as error:
+                mcp_info = {"status": "error", "error": str(error)}
+                issues.append(f"MCP diagnostic failed: {error}")
+        else:
+            mcp_info = {"status": "deferred", "reason": "API server not reachable"}
+
+    report = {
+        "ok": not issues,
+        "runtime": {
+            "avcs_version": __version__,
+            "python_version": platform.python_version(),
+            "git": git_version,
+        },
+        "database": db_info,
+        "api": api_info,
+        "auth": auth_info,
+        "mcp": mcp_info,
+        "issues": issues,
+    }
+    typer.echo(json.dumps(report, indent=2))
+    if issues:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

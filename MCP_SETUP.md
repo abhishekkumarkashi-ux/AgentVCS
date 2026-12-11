@@ -65,6 +65,20 @@ claude mcp list
 - **Copilot portable `.mcp.json` or `$COPILOT_HOME/mcp-config.json`:** see [templates/mcp/vscode-copilot.mcp.json](templates/mcp/vscode-copilot.mcp.json) (top-level `mcpServers` key).
 - **VS Code workspace `.vscode/mcp.json`:** see [templates/mcp/vscode-workspace.mcp.json](templates/mcp/vscode-workspace.mcp.json) (uses `servers` + masked `promptString` `${input:agentvcs-token}` so tokens are never committed to Git).
 
+## Client Compatibility Matrix
+
+| Client Name | Configuration Method | Transport | Connection Verified | Tool Execution Verified | Limitations |
+|---|---|---|---|---|---|
+| **OpenAI Codex CLI (`0.176.0-alpha.10`)** | `~/.codex/config.toml` or `.codex/config.toml` (`env_vars`, `default_tools_approval_mode = "approve"`) | `stdio` | Yes (two isolated sessions) | Yes (`get_brief`, `claim`, `declare_interface_change`, `inbox`, `get_ledger`, `release`) | Non-interactive `codex exec` requires `approval_policy = "never"` + `default_tools_approval_mode = "approve"` |
+| **Claude Code (`2.1.341`)** | `.mcp.json` or `claude mcp add --transport stdio` | `stdio` | CLI registration (`claude mcp add/list/get`) verified | No (unauthenticated LLM in local env) | `claude auth status` was `loggedIn: false`; interactive workspace trust & live LLM tool calls unverified |
+| **VS Code / GitHub Copilot** | `.mcp.json` (`mcpServers`), `$COPILOT_HOME/mcp-config.json`, or `.vscode/mcp.json` (`servers` + `${input:...}`) | `stdio` | Config templates validated | No (GUI chat session not run) | Interactive VS Code Copilot UI session requires manual GUI testing |
+| **Official Python MCP SDK (`mcp>=1,<2`)** | `StdioServerParameters` launching `python -m agentvcs_mcp.server` | `stdio` | Yes (automated suites) | Yes (all 18 tools verified) | Scripted SDK client, not an autonomous LLM |
+
+Dedicated client guides:
+- [OpenAI Codex CLI Integration](docs/codex-integration.md)
+- [Claude Code Integration](docs/claude-code-integration.md)
+- [VS Code & GitHub Copilot Integration](docs/vscode-copilot-integration.md)
+
 ## Verification Status (Distinguished by Evidence Type)
 
 | Verification Type | Scope & Client | Observed Status |

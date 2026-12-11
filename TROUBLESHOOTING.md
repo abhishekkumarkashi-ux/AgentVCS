@@ -1,5 +1,15 @@
 # AgentVCS Troubleshooting Guide
 
+## Quick Unified Diagnostic
+
+Run the unified diagnostic command first to inspect Python/Git versions, database path & migrations, API `/healthz` and `/readyz`, token authentication, and MCP configuration without exposing secrets:
+
+```powershell
+avcs doctor
+# Exit non-zero if the API is unreachable or token/MCP env is missing:
+avcs doctor --strict
+```
+
 ## Database & Configuration
 
 - **Host CLI and Docker container appear to have different projects/tokens:**
