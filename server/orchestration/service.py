@@ -686,6 +686,8 @@ class OrchestrationService:
         self,
         task_id: str,
         human_id: str,
+        *,
+        _profiles: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         with self.repository.read() as conn:
             task_row = self._require_task(conn, task_id)
@@ -701,7 +703,7 @@ class OrchestrationService:
                 if d["task_id"] == task_id and status_map.get(d["depends_on_task_id"]) != TaskStatus.COMPLETED.value
             ]
 
-        profiles = self.list_agent_capabilities(project_id, human_id)
+        profiles = _profiles if _profiles is not None else self.list_agent_capabilities(project_id, human_id)
         relevant_files = task_dict["relevant_files"]
         pre_ctx = (
             self.intelligence_service.pre_claim_context(project_id, human_id, relevant_files)
@@ -1023,9 +1025,10 @@ class OrchestrationService:
 
     def preview_execution_plan(self, plan_id: str, human_id: str) -> dict[str, Any]:
         plan = self.get_execution_plan(plan_id, human_id)
+        profiles = self.list_agent_capabilities(plan["project_id"], human_id)
         recommendations: dict[str, Any] = {}
         for task in plan["tasks"]:
-            rec = self.recommend_task_assignment(task["id"], human_id)
+            rec = self.recommend_task_assignment(task["id"], human_id, _profiles=profiles)
             top = rec["recommended_agent"]
             recommendations[task["id"]] = (
                 {"agent_id": top["agent_id"], "label": top["label"], "score": top["score"], "eligible": top["eligible"]}
