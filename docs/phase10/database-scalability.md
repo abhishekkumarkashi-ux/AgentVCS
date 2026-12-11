@@ -10,7 +10,7 @@ AgentVCS defaults to **WAL-mode SQLite** for simple zero-dependency deployment a
   - Limitation: SQLite WAL must not run on multi-writer network filesystems (NFS/SMB) or multiple independent application instances on separate hosts.
 - **Option B — Optional PostgreSQL Backend (Implemented)**:
   - `server/storage/factory.py` selects `PostgresRepository` when `AGENTVCS_DATABASE_URL` begins with `postgresql://` or `postgres://` (unless overridden by `AGENTVCS_DATABASE_PATH`).
-  - Uses `psycopg_pool.ConnectionPool` (`min_size=1`, `max_size=20`) and serialized immediate write transactions (`SELECT pg_advisory_xact_lock(74219831)`) to enforce atomic exclusive path overlap checks across independent OS processes and application workers.
+  - Uses `psycopg_pool.ConnectionPool` (`min_size=1`, `max_size=20`) and serialized immediate write transactions (`SET TRANSACTION ISOLATION LEVEL READ COMMITTED` + `SELECT pg_advisory_xact_lock(74219831)`) to enforce atomic exclusive path overlap checks across independent OS processes and application workers.
   - PostgreSQL schema lives in `server/storage/migrations_postgres/001_all.sql` (matching SQLite migrations `001`–`007`).
 
 ## Atomicity & Multi-Process Evidence

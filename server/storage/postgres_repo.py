@@ -168,6 +168,7 @@ class PostgresRepository:
         with self._pool.connection() as conn:
             with conn.transaction():
                 if immediate:
+                    conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                     conn.execute(f"SELECT pg_advisory_xact_lock({_ADVISORY_WRITE_LOCK_KEY})")
                 yield PostgresTransaction(conn, self._psycopg.IntegrityError)
 

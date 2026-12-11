@@ -38,22 +38,25 @@ def _strip_quotes(raw: str) -> str:
 
 
 def _walk_nodes(node: Node):
-    yield node
-    for child in node.children:
-        yield from _walk_nodes(child)
+    """Iterative pre-order AST traversal immune to deeply nested syntax recursion limits."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        children = current.children
+        if children:
+            stack.extend(reversed(children))
 
 
 def _find_first_error(node: Node) -> dict[str, Any] | None:
-    if node.type == "ERROR" or node.is_missing:
-        return {
-            "message": f"syntax error near {node.type}",
-            "line": node.start_point.row + 1,
-            "column": node.start_point.column,
-        }
-    for child in node.children:
-        err = _find_first_error(child)
-        if err is not None:
-            return err
+    """Iteratively locate the first Tree-sitter syntax or missing node error."""
+    for current in _walk_nodes(node):
+        if current.type == "ERROR" or current.is_missing:
+            return {
+                "message": f"syntax error near {current.type}",
+                "line": current.start_point.row + 1,
+                "column": current.start_point.column,
+            }
     return None
 
 

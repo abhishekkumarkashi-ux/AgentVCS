@@ -1119,6 +1119,16 @@ class IntelligenceService:
             elif any(paths_overlap(rel, row["path"]) for rel in related_paths):
                 active_dependent_claims.append(claim_info)
 
+        def _safe_overlap(left: str, right: str) -> bool:
+            if not left or not right:
+                return False
+            if left.startswith(("/", "endpoint:")) or right.startswith(("/", "endpoint:")):
+                return False
+            try:
+                return paths_overlap(left, right)
+            except ValueError:
+                return False
+
         recent_contract_changes = [
             {
                 "id": row["id"],
@@ -1132,8 +1142,8 @@ class IntelligenceService:
             for row in declared_contracts
             if row["target"] in search_scope
             or any(ep["endpoint_id"] == row["target"] for ep in related_endpoints)
-            or any(paths_overlap(row["target"], p) for p in search_scope)
-        ]
+            or any(_safe_overlap(row["target"], p) for p in search_scope)
+        ][:30]
 
         advisory_risks: list[dict[str, Any]] = []
         contract_risks: list[dict[str, Any]] = []
@@ -1200,12 +1210,12 @@ class IntelligenceService:
             "generated_at": now_text,
             "paths": requested,
             "safe_to_claim": not hard_conflicts,
-            "existing_owners": existing_owners,
-            "related_files": impact.get("affected_files", []),
-            "related_api_contracts": sorted(related_endpoints, key=lambda ep: ep["endpoint_id"]),
-            "active_dependent_claims": active_dependent_claims,
+            "existing_owners": existing_owners[:100],
+            "related_files": impact.get("affected_files", [])[:200],
+            "related_api_contracts": sorted(related_endpoints, key=lambda ep: ep["endpoint_id"])[:100],
+            "active_dependent_claims": active_dependent_claims[:100],
             "recent_contract_changes": recent_contract_changes,
-            "hard_conflicts": hard_conflicts,
+            "hard_conflicts": hard_conflicts[:100],
             "advisory_dependency_risks": advisory_risks,
             "contract_compatibility_risks": contract_risks,
             "recommendations": recommendations,

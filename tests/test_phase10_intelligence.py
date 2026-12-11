@@ -15,8 +15,8 @@ from server.analysis.openapi import parse_openapi_source
 from server.analysis.scanner import scan_project_sources
 from server.analysis.service import AnalysisService
 from server.intelligence.service import IntelligenceService
-from server.models.schemas import AgentCreate, ClaimCreate, ClaimMode
-from server.services.core import CoreService
+from server.models.schemas import AgentCreate, ClaimCreate, ClaimMode, ContractCreate, ProjectCreate
+from server.services.core import CoreService, ForbiddenError, NotFoundError
 from server.storage.sqlite_repo import SQLiteRepository
 
 
@@ -188,3 +188,47 @@ def test_phase10_benchmark_smoke_and_isolation() -> None:
     ):
         assert ops[key]["count"] >= 1
     assert ops["concurrent_project_isolation"]["isolation_breaches"] == 0
+
+
+def test_js_ts_deeply_nested_source_avoids_recursion_error() -> None:
+    deeply_nested = "export const val = " + ("(" * 1500) + "42" + (")" * 1500) + ";\n"
+    parsed = analyze_js_ts_source("frontend/src/nested.ts", deeply_nested, language="typescript")
+    assert parsed["language"] == "typescript"
+    assert any(sym["name"] == "val" for sym in parsed["symbols"])
+
+
+def test_pre_claim_context_handles_route_contract_targets_and_agent_binding(tmp_path: Path) -> None:
+    repo = SQLiteRepository(str(tmp_path / "route_contract.db"))
+    core = CoreService(repo)
+    intelligence = IntelligenceService(repo)
+
+    admin, _, project_a = core.initialize("proj-a", "Admin")
+    other, _ = core.create_human("Other", created_by=admin["id"])
+    core.add_project_member(project_a.id, other["id"], admin["id"])
+    project_b = core.create_project(ProjectCreate(name="proj-b"), admin["id"])
+
+    agent_a = core.register_agent(AgentCreate(project_id=project_a.id, tool="codex", label="a"), admin["id"])
+    agent_other = core.register_agent(AgentCreate(project_id=project_a.id, tool="codex", label="other"), other["id"])
+    agent_b = core.register_agent(AgentCreate(project_id=project_b.id, tool="codex", label="b"), admin["id"])
+
+    core.declare_interface_change(
+        ContractCreate(
+            project_id=project_a.id,
+            agent_id=agent_a.id,
+            target="/api/tasks",
+            kind="route",
+            before="string",
+            after="object",
+            expected_impact="Route contract change",
+        ),
+        admin["id"],
+    )
+
+    ctx = intelligence.pre_claim_context(project_a.id, admin["id"], ["frontend/src/App.jsx"], agent_id=agent_a.id)
+    assert ctx["safe_to_claim"] is True
+
+    # Cross-human and cross-project agent_id binding checks
+    with pytest.raises(ForbiddenError):
+        intelligence.pre_claim_context(project_a.id, admin["id"], ["frontend/src/App.jsx"], agent_id=agent_other.id)
+    with pytest.raises(NotFoundError):
+        intelligence.pre_claim_context(project_a.id, admin["id"], ["frontend/src/App.jsx"], agent_id=agent_b.id)

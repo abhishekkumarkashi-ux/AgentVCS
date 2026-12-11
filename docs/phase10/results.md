@@ -34,7 +34,7 @@
 
 | Suite | Windows (`Python 3.12.10`) | Linux Container (`python:3.12-slim` / `3.12.16`) |
 |---|---|---|
-| Root pytest (`tests/`) | `142 passed, 1 skipped` (default offline); `60/60` DB/API subset with live Docker PostgreSQL (`AGENTVCS_TEST_POSTGRES_URL`) | `143 passed, 0 failed, 0 skipped` (with live `postgres:16-alpine`) |
+| Root pytest (`tests/`) | `144 passed, 1 skipped` (offline default); **`145 passed, 0 skipped`** (with live Docker PostgreSQL) | **`145 passed, 0 failed, 0 skipped`** (with live `postgres:16-alpine`) |
 | Sample project (`demo/sample_project`) | `4 passed` | `4 passed` |
 | Task Manager backend (`demo/phase9_task_manager/backend/tests`) | `2 passed` | `2 passed` |
 | Task Manager frontend (`npm test` + `vite build`) | `4/4 passed`, `37 modules` built cleanly | `4/4 passed`, `37 modules` built cleanly |

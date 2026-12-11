@@ -250,3 +250,26 @@ def test_postgres_live_core_api_and_multiprocess_claims() -> None:
     contested = [status for _, status in results if status == "contested"]
     assert len(granted) == 1
     assert len(contested) == len(agent_ids) - 1
+
+    # Verify PostgreSQL migrations (001-007) and admin token recovery / auth lifecycle.
+    pg_repo = create_repository(dsn)
+    try:
+        pg_core = CoreService(pg_repo)
+        with pg_repo.read() as conn:
+            versions = [
+                row["version"]
+                for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
+            ]
+        assert "001_initial" in versions
+        assert "007_phase7_tokens_and_audit" in versions
+        recovered_admin, _, recovery_token, revoked_ids = pg_core.recover_admin_token(
+            human_id=admin["id"],
+            label="pg-recovery",
+        )
+        assert recovered_admin["id"] == admin["id"]
+        assert revoked_ids
+        assert pg_core.authenticate(admin_token) is None
+        authed = pg_core.authenticate(recovery_token)
+        assert authed is not None and authed["id"] == admin["id"]
+    finally:
+        pg_repo.close()
