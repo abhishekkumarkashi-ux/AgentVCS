@@ -276,10 +276,12 @@
     taskList.replaceChildren();
     dagHost.replaceChildren();
 
+    const capabilityLabelById = new Map(capabilities.map((cap) => [cap.agent_id, `${cap.label} (${cap.tool})`]));
+
     plans.slice(0, 5).forEach((plan) => {
       const card = makeItem(
         plan.title,
-        `Status: ${plan.status} · ${(plan.tasks || []).length} tasks · created ${date(plan.created_at)}`,
+        `Status: ${plan.status} · ${(plan.tasks || []).length} tasks · ${(plan.waves || []).length} wave(s) · created ${date(plan.created_at)}`,
         [[plan.status, plan.status === "active" ? "" : "warning"]],
       );
       if (plan.status === "pending_approval" || plan.status === "approved") {
@@ -328,9 +330,12 @@
       const depsText = (task.depends_on || []).length
         ? `Deps: ${task.depends_on.map((d) => d.task_id).join(", ")}`
         : "Root task";
+      const assignedLabel = task.assigned_agent_id
+        ? `Assigned: ${capabilityLabelById.get(task.assigned_agent_id) || task.assigned_agent_id}`
+        : "Unassigned";
       taskList.append(makeItem(
         `${task.title} (P${task.priority})`,
-        `${depsText} · Capabilities: ${(task.required_capabilities || []).join(", ") || "any"} · Files: ${(task.relevant_files || []).join(", ") || "none"}${valSummary}`,
+        `${assignedLabel} · ${depsText} · Capabilities: ${(task.required_capabilities || []).join(", ") || "any"} · Files: ${(task.relevant_files || []).join(", ") || "none"}${valSummary}`,
         [
           [task.status, task.status === "failed" || task.status === "blocked" ? "danger" : (task.status === "completed" ? "" : "warning")],
           [task.risk_level, task.risk_level === "high" || task.risk_level === "critical" ? "danger" : ""],

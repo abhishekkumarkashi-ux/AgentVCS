@@ -455,8 +455,14 @@ class OrchestrationService:
             ).fetchall()
             out = []
             for row in rows:
-                tasks, _ = self._load_plan_tasks_and_deps(conn, row["id"])
-                out.append(self._plan_dict(row, tasks))
+                tasks, deps = self._load_plan_tasks_and_deps(conn, row["id"])
+                waves = compute_parallel_waves(tasks, deps) if tasks else []
+                item = self._plan_dict(row, tasks)
+                item["waves"] = [
+                    [{"task_id": t["id"], "title": t["title"], "status": t["status"], "priority": t["priority"]} for t in wave]
+                    for wave in waves
+                ]
+                out.append(item)
             return out
 
     def get_execution_plan(self, plan_id: str, human_id: str) -> dict[str, Any]:
