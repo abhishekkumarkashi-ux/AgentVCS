@@ -20,9 +20,11 @@ from server.models.schemas import (
     AnalysisGraphRead,
     AnalysisRequest,
     AnalysisRunRead,
+    ApiConsumersRead,
     AuthAuditEventRead,
     BlastRadiusRead,
     BlastRadiusRequest,
+    ContractCompatibilityRead,
     AgentCreate,
     AgentRead,
     ClaimCheck,
@@ -56,6 +58,8 @@ from server.models.schemas import (
     CoordinationRiskRead,
     MergeForecastRead,
     MergeForecastRequest,
+    PreClaimContextRead,
+    PreClaimContextRequest,
     ReplayRead,
     ReplayRequest,
     SituationalBriefRead,
@@ -208,11 +212,65 @@ async def analyze_repository(
 @router.get("/analysis/graph", response_model=AnalysisGraphRead)
 def dependency_graph(
     project_id: str = Query(min_length=1, max_length=200),
+    language: str | None = Query(default=None, max_length=40),
+    node_type: str | None = Query(default=None, max_length=40),
+    dependency_type: str | None = Query(default=None, max_length=60),
+    limit: int | None = Query(default=None, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0, le=50000),
+    summary_only: bool = Query(default=False),
     analysis: AnalysisService = Depends(get_analysis_service),
     human: dict = Depends(current_human),
 ) -> AnalysisGraphRead:
     try:
-        return AnalysisGraphRead(**analysis.get_graph(project_id, human["id"]))
+        return AnalysisGraphRead(
+            **analysis.get_graph(
+                project_id,
+                human["id"],
+                language=language,
+                node_type=node_type,
+                dependency_type=dependency_type,
+                limit=limit,
+                offset=offset,
+                summary_only=summary_only,
+            )
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+
+@router.get("/analysis/api-consumers", response_model=ApiConsumersRead)
+def analysis_api_consumers(
+    project_id: str = Query(min_length=1, max_length=200),
+    method: str | None = Query(default=None, max_length=16),
+    path: str | None = Query(default=None, max_length=300),
+    language: str | None = Query(default=None, max_length=40),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> ApiConsumersRead:
+    try:
+        return ApiConsumersRead(
+            **analysis.get_api_consumers(
+                project_id,
+                human["id"],
+                method=method,
+                path=path,
+                language=language,
+            )
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+
+
+@router.get("/analysis/contract-compatibility", response_model=ContractCompatibilityRead)
+def analysis_contract_compatibility(
+    project_id: str = Query(min_length=1, max_length=200),
+    analysis: AnalysisService = Depends(get_analysis_service),
+    human: dict = Depends(current_human),
+) -> ContractCompatibilityRead:
+    try:
+        return ContractCompatibilityRead(
+            **analysis.get_contract_compatibility(project_id, human["id"])
+        )
     except AgentVCSError as error:
         raise_http_error(error)
 
@@ -555,6 +613,27 @@ def situational_brief(
                 body.task,
                 body.paths,
                 body.detail_level,
+            )
+        )
+    except AgentVCSError as error:
+        raise_http_error(error)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.post("/intelligence/pre-claim-context", response_model=PreClaimContextRead)
+def pre_claim_context_route(
+    body: PreClaimContextRequest,
+    service: IntelligenceService = Depends(get_intelligence_service),
+    human: dict = Depends(current_human),
+) -> PreClaimContextRead:
+    try:
+        return PreClaimContextRead(
+            **service.pre_claim_context(
+                body.project_id,
+                human["id"],
+                body.paths,
+                agent_id=body.agent_id,
             )
         )
     except AgentVCSError as error:

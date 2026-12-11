@@ -37,7 +37,7 @@
         <article class="metric panel"><span>Project</span><strong id="project-name">—</strong><small id="repo-name">—</small></article>
         <article class="metric panel"><span>Active agents</span><strong id="agent-count">0</strong><small>Seen in the last five minutes</small></article>
         <article class="metric panel"><span>Active claims</span><strong id="claim-count">0</strong><small>Current project leases</small></article>
-        <article class="metric panel"><span>Latest analysis</span><strong id="analysis-count">Not analyzed</strong><small id="analysis-time">Static Python analysis</small></article>
+        <article class="metric panel"><span>Latest analysis</span><strong id="analysis-count">Not analyzed</strong><small id="analysis-time">Static cross-language analysis</small></article>
         <article class="metric panel"><span>Coordination</span><strong id="coordination-status">—</strong><small>Claims, notices, and contract status</small></article>
       </div>
 
@@ -55,29 +55,67 @@
       <section class="panel">
         <div class="section-heading">
           <div><p class="eyebrow">STATIC ANALYSIS</p><h2>Dependency graph</h2></div>
-          <button id="analyze-button" type="button" class="secondary">Analyze repository</button>
+          <div class="inline-controls">
+            <label class="compact-label">Language
+              <select id="graph-language-filter">
+                <option value="">All languages</option>
+                <option value="python">Python</option>
+                <option value="javascript">JavaScript</option>
+                <option value="jsx">JSX</option>
+                <option value="typescript">TypeScript</option>
+                <option value="tsx">TSX</option>
+                <option value="openapi">OpenAPI</option>
+              </select>
+            </label>
+            <label class="compact-label">Edge type
+              <select id="graph-dependency-filter">
+                <option value="">All dependencies</option>
+                <option value="import">import</option>
+                <option value="from_import">from_import</option>
+                <option value="type_import">type_import</option>
+                <option value="re_export">re_export</option>
+                <option value="component_usage">component_usage</option>
+                <option value="consumes_endpoint">consumes_endpoint</option>
+                <option value="implements_endpoint">implements_endpoint</option>
+                <option value="uses_schema">uses_schema</option>
+              </select>
+            </label>
+            <button id="analyze-button" type="button" class="secondary">Analyze repository</button>
+          </div>
         </div>
-        <p class="muted">Imports are possible dependencies, not proof of runtime execution. Python files only.</p>
+        <p class="muted">Static imports, TypeScript/JS modules, and OpenAPI bindings indicate possible dependencies, not proof of runtime execution.</p>
+        <p id="graph-summary" class="muted">Analyze the repository to inspect language coverage and unresolved references.</p>
         <p id="graph-warning" class="muted" hidden></p>
         <div id="graph" class="graph" role="img" aria-label="Repository dependency graph"></div>
         <details>
           <summary>Inspect a file's dependencies</summary>
           <form id="dependencies-form" class="inline-form">
-            <label>Repository-relative Python path<input id="dependency-path" placeholder="src/api.py" required></label>
+            <label>Repository-relative path<input id="dependency-path" placeholder="backend/routes.py" required></label>
             <button type="submit" class="secondary">Inspect</button>
           </form>
-          <pre id="dependency-results" class="results">Select a file to see its direct imports and dependents.</pre>
+          <pre id="dependency-results" class="results">Select a file to see its direct imports, API bindings, and dependents.</pre>
         </details>
         <details>
           <summary>Calculate blast radius</summary>
           <form id="blast-form" class="inline-form">
-            <label>Changed paths (one per line)<textarea id="changed-paths" rows="2" placeholder="src/auth.py" required></textarea></label>
+            <label>Changed paths (one per line)<textarea id="changed-paths" rows="2" placeholder="backend/schemas.py" required></textarea></label>
             <label class="depth-label">Depth<input id="blast-depth" type="number" min="1" max="20" value="5"></label>
             <button type="submit" class="secondary">Calculate</button>
           </form>
-          <pre id="blast-results" class="results">Enter changed file paths to calculate direct and indirect dependents.</pre>
+          <pre id="blast-results" class="results">Enter changed file paths to calculate cross-language direct and indirect dependents.</pre>
         </details>
       </section>
+
+      <div class="columns">
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">OPENAPI MAPPING</p><h2>API endpoint consumers</h2></div></div>
+          <div id="api-consumers" class="item-list"></div>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">CONTRACT IMPACT</p><h2>Compatibility &amp; affected claims</h2></div></div>
+          <div id="contract-compatibility" class="item-list"></div>
+        </section>
+      </div>
 
       <div class="columns">
         <section class="panel">
@@ -103,7 +141,25 @@
             <div id="forecasts" class="item-list"></div>
           </div>
           <div>
-            <h3>Coordination risks</h3>
+            <div class="section-heading">
+              <h3>Coordination risks</h3>
+              <div class="inline-controls">
+                <label class="compact-label">Agent
+                  <select id="risk-agent-filter">
+                    <option value="">All agents</option>
+                  </select>
+                </label>
+                <label class="compact-label">Severity
+                  <select id="risk-severity-filter">
+                    <option value="">All severities</option>
+                    <option value="critical">critical</option>
+                    <option value="high">high</option>
+                    <option value="medium">medium</option>
+                    <option value="low">low</option>
+                  </select>
+                </label>
+              </div>
+            </div>
             <div id="coordination-risks" class="item-list"></div>
           </div>
         </div>

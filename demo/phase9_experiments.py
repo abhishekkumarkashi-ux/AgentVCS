@@ -323,7 +323,7 @@ def run_contract_change_experiment() -> dict[str, Any]:
             affected_python = sorted(item["path"] for item in blast.get("affected_files", []))
             assert "backend/routes.py" in affected_python
             assert "backend/repository.py" in affected_python
-            assert "frontend/src/api/client.js" not in affected_python
+            assert "frontend/src/api/client.js" in affected_python
 
             c_back = service.claim(
                 ClaimCreate(
@@ -380,10 +380,10 @@ def run_contract_change_experiment() -> dict[str, Any]:
             qa_inbox = service.list_inbox(project.id, a_qa.id, h_qa["id"], unread_only=True)
             front_inbox_after_py = service.list_inbox(project.id, a_front.id, h_front["id"], unread_only=True)
             assert len(qa_inbox) == 1
-            assert len(front_inbox_after_py) == 0
+            assert len(front_inbox_after_py) == 1
 
-            # Part 2: Declaring an HTTP route target ("GET /api/tasks") does not resolve to a single Python file,
-            # so AgentVCS triggers its conservative project-wide active-claim notification fallback to frontend.
+            # Part 2: Declaring an HTTP route target ("GET /api/tasks") resolves to the OpenAPI endpoint node
+            # in the Phase 10 cross-language graph and delivers targeted contract notices to frontend consumers.
             route_change = service.declare_interface_change(
                 ContractCreate(
                     project_id=project.id,

@@ -21,8 +21,9 @@ from server.models.schemas import (
     ContractCreate,
     DecisionCreate,
     HeartbeatRequest,
-    ReleaseRequest,
     MergeForecastRequest,
+    PreClaimContextRequest,
+    ReleaseRequest,
     ReplayRequest,
     SituationalBriefRequest,
 )
@@ -403,6 +404,82 @@ def create_server(
             )
 
         return safe_tool(brief)
+
+    @mcp.tool(annotations=read_only)
+    def get_analysis_graph(
+        language: str | None = None,
+        node_type: str | None = None,
+        dependency_type: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+        summary_only: bool = False,
+    ) -> dict[str, Any]:
+        """Inspect the bounded cross-language dependency graph with optional filters."""
+        def fetch():
+            bounded_limit = max(1, min(int(limit), 500))
+            bounded_offset = max(0, int(offset))
+            params: dict[str, Any] = {
+                "project_id": settings.project_id,
+                "limit": bounded_limit,
+                "offset": bounded_offset,
+                "summary_only": summary_only,
+            }
+            if language:
+                params["language"] = language
+            if node_type:
+                params["node_type"] = node_type
+            if dependency_type:
+                params["dependency_type"] = dependency_type
+            return api.request("GET", "/analysis/graph", params=params)
+
+        return safe_tool(fetch)
+
+    @mcp.tool(annotations=read_only)
+    def get_api_consumers(
+        method: str | None = None,
+        path: str | None = None,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Look up OpenAPI/FastAPI endpoints and their cross-language frontend consumers and tests."""
+        def fetch():
+            params: dict[str, Any] = {"project_id": settings.project_id}
+            if method:
+                params["method"] = method
+            if path:
+                params["path"] = path
+            if language:
+                params["language"] = language
+            return api.request("GET", "/analysis/api-consumers", params=params)
+
+        return safe_tool(fetch)
+
+    @mcp.tool(annotations=read_only)
+    def get_contract_compatibility() -> dict[str, Any]:
+        """Inspect breaking vs compatible endpoint/schema changes and affected consumers."""
+        return safe_tool(
+            lambda: api.request(
+                "GET",
+                "/analysis/contract-compatibility",
+                params={"project_id": settings.project_id},
+            )
+        )
+
+    @mcp.tool(annotations=read_only)
+    def get_pre_claim_context(paths: list[str]) -> dict[str, Any]:
+        """Read-only ownership, dependency, and contract compatibility context before claiming."""
+        def inspect_ctx():
+            body = PreClaimContextRequest(
+                project_id=settings.project_id,
+                paths=paths,
+                agent_id=agent_id,
+            )
+            return api.request(
+                "POST",
+                "/intelligence/pre-claim-context",
+                json=body.model_dump(mode="json"),
+            )
+
+        return safe_tool(inspect_ctx)
 
     @mcp.tool(annotations=read_only)
     def get_coordination_risks() -> dict[str, Any]:

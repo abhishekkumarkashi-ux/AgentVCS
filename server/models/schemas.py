@@ -349,7 +349,28 @@ class AnalysisGraphRead(BaseModel):
     snapshot_id: str | None
     nodes: list[dict[str, Any]]
     edges: list[dict[str, Any]]
+    endpoints: list[dict[str, Any]] = Field(default_factory=list)
+    unresolved: list[dict[str, Any]] = Field(default_factory=list)
     truncated: bool = False
+    total_nodes: int | None = None
+    total_edges: int | None = None
+    languages: dict[str, int] = Field(default_factory=dict)
+    dependency_types: dict[str, int] = Field(default_factory=dict)
+
+
+class ApiConsumersRead(BaseModel):
+    snapshot_id: str | None
+    endpoints: list[dict[str, Any]] = Field(default_factory=list)
+    total_endpoints: int = 0
+    truncated: bool = False
+
+
+class ContractCompatibilityRead(BaseModel):
+    snapshot_id: str | None
+    created_at: datetime | None = None
+    summary: dict[str, Any] = Field(default_factory=dict)
+    changes: list[dict[str, Any]] = Field(default_factory=list)
+    affected_claims: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ContractChangesRead(BaseModel):
@@ -370,6 +391,11 @@ class BlastRadiusRead(BaseModel):
     truncated: bool = False
     changed_files: list[str]
     affected_files: list[dict[str, Any]]
+    direct_dependencies: list[dict[str, Any]] = Field(default_factory=list)
+    indirect_dependencies: list[dict[str, Any]] = Field(default_factory=list)
+    cross_language_dependencies: list[dict[str, Any]] = Field(default_factory=list)
+    api_consumers: list[dict[str, Any]] = Field(default_factory=list)
+    affected_tests: list[dict[str, Any]] = Field(default_factory=list)
     affected_agents: list[str]
     agent_claims: list[dict[str, Any]]
     depth: int
@@ -522,10 +548,41 @@ class SituationalBriefRead(BaseModel):
     uncertainties: list[str] = Field(default_factory=list)
 
 
+class PreClaimContextRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=200)
+    paths: list[str] = Field(min_length=1, max_length=200)
+    agent_id: str | None = Field(default=None, max_length=200)
+
+    @field_validator("paths")
+    @classmethod
+    def validate_context_paths(cls, paths: list[str]) -> list[str]:
+        normalized = [normalize_path(path) for path in paths]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("paths must not contain duplicates after normalization")
+        return normalized
+
+
+class PreClaimContextRead(BaseModel):
+    project_id: str
+    generated_at: datetime
+    paths: list[str]
+    safe_to_claim: bool
+    existing_owners: list[dict[str, Any]] = Field(default_factory=list)
+    related_files: list[dict[str, Any]] = Field(default_factory=list)
+    related_api_contracts: list[dict[str, Any]] = Field(default_factory=list)
+    active_dependent_claims: list[dict[str, Any]] = Field(default_factory=list)
+    recent_contract_changes: list[dict[str, Any]] = Field(default_factory=list)
+    hard_conflicts: list[dict[str, Any]] = Field(default_factory=list)
+    advisory_dependency_risks: list[dict[str, Any]] = Field(default_factory=list)
+    contract_compatibility_risks: list[dict[str, Any]] = Field(default_factory=list)
+    recommendations: list[str] = Field(default_factory=list)
+
+
 class CoordinationRiskRead(BaseModel):
     project_id: str
     generated_at: datetime
     risks: list[dict[str, Any]]
+    risk_breakdown: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
 
 
 class VerificationRecordRequest(BaseModel):

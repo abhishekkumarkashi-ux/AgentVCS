@@ -4,48 +4,24 @@ from __future__ import annotations
 
 import ast
 import copy
-from dataclasses import dataclass
-import fnmatch
-import hashlib
-import os
 from pathlib import Path, PurePosixPath
-import tokenize
 from typing import Any
 
+from server.analysis.scanner import (
+    DEFAULT_EXCLUDED_DIRECTORIES,
+    MAX_FILES,
+    MAX_FILE_BYTES,
+    MAX_TOTAL_BYTES,
+    AnalysisInputError,
+    ScannedSource,
+    is_excluded_path,
+    is_test_path,
+    scan_project_sources,
+    validate_exclusions as _validate_exclusions,
+)
 
-DEFAULT_EXCLUDED_DIRECTORIES = {
-    ".git",
-    ".hg",
-    ".svn",
-    ".venv",
-    "venv",
-    "env",
-    "__pycache__",
-    "node_modules",
-    "build",
-    "dist",
-    ".tox",
-    ".mypy_cache",
-    ".pytest_cache",
-    "generated",
-    "target",
-    ".next",
-}
-MAX_FILES = 5000
-MAX_FILE_BYTES = 1_000_000
-MAX_TOTAL_BYTES = 50_000_000
-
-
-class AnalysisInputError(ValueError):
-    """Raised when an analysis root or exclusion cannot be used safely."""
-
-
-@dataclass(frozen=True)
-class ScannedSource:
-    path: str
-    content_hash: str
-    source: str | None
-    error: str | None = None
+_FASTAPI_METHODS = {"get", "post", "put", "patch", "delete", "options", "head"}
+_MAX_ROUTE_LITERAL_LEN = 200
 
 
 class _RedactStringLiterals(ast.NodeTransformer):
@@ -60,6 +36,20 @@ def _annotation(node: ast.expr | None) -> str | None:
         return None
     safe_node = _RedactStringLiterals().visit(copy.deepcopy(node))
     return ast.unparse(safe_node)
+
+
+def _safe_route_path_literal(node: ast.expr | None) -> str | None:
+    """Return a clean URL route string only if it looks like a URL path (no secrets)."""
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.startswith("/")
+        and len(node.value) <= _MAX_ROUTE_LITERAL_LEN
+        and "://" not in node.value
+        and "?" not in node.value
+    ):
+        return node.value
+    return None
 
 
 def _module_name(path: str) -> str:
@@ -120,15 +110,126 @@ def _parameters(arguments: ast.arguments) -> list[dict[str, Any]]:
     return result
 
 
+def _extract_model_fields(node: ast.ClassDef) -> list[dict[str, Any]]:
+    """Extract Pydantic / dataclass fields cleanly with type annotations and requiredness."""
+    fields: list[dict[str, Any]] = []
+    for stmt in node.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            name = stmt.target.id
+            if name.startswith("_") or name == "model_config":
+                continue
+            ann = _annotation(stmt.annotation) or "Any"
+            required = True
+            if "| None" in ann or "Optional[" in ann:
+                required = False
+            if stmt.value is not None:
+                if isinstance(stmt.value, ast.Call):
+                    has_ellipsis = any(
+                        isinstance(arg, ast.Constant) and arg.value is Ellipsis
+                        for arg in stmt.value.args
+                    )
+                    has_default_kw = any(
+                        kw.arg in {"default", "default_factory"} for kw in stmt.value.keywords
+                    )
+                    required = has_ellipsis or not has_default_kw
+                else:
+                    required = False
+            fields.append(
+                {
+                    "name": name,
+                    "type": ann,
+                    "required": required,
+                }
+            )
+    return fields
+
+
+def _extract_router_prefixes(tree: ast.Module) -> dict[str, str]:
+    prefixes: dict[str, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            var_name = stmt.targets[0].id
+            if isinstance(stmt.value, ast.Call):
+                callee = stmt.value.func.id if isinstance(stmt.value.func, ast.Name) else (
+                    stmt.value.func.attr if isinstance(stmt.value.func, ast.Attribute) else ""
+                )
+                if callee == "APIRouter":
+                    prefix = ""
+                    for kw in stmt.value.keywords:
+                        if kw.arg == "prefix":
+                            lit = _safe_route_path_literal(kw.value)
+                            if lit:
+                                prefix = lit.rstrip("/")
+                    prefixes[var_name] = prefix
+    return prefixes
+
+
+def _extract_fastapi_endpoint(
+    decorator: ast.expr,
+    func_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    router_prefixes: dict[str, str],
+) -> dict[str, Any] | None:
+    if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+        return None
+    method_lower = decorator.func.attr.lower()
+    if method_lower not in _FASTAPI_METHODS:
+        return None
+    router_name = decorator.func.value.id if isinstance(decorator.func.value, ast.Name) else ""
+    prefix = router_prefixes.get(router_name, "")
+    raw_path = _safe_route_path_literal(decorator.args[0]) if decorator.args else None
+    if raw_path is None:
+        return None
+    full_path = f"{prefix}{raw_path}" if prefix else raw_path
+    if not full_path.startswith("/"):
+        full_path = "/" + full_path
+
+    response_schema: str | None = _annotation(func_node.returns)
+    for kw in decorator.keywords:
+        if kw.arg == "response_model":
+            response_schema = _annotation(kw.value)
+
+    request_schema: str | None = None
+    auth_required = False
+    for arg in [*func_node.args.posonlyargs, *func_node.args.args, *func_node.args.kwonlyargs]:
+        ann = _annotation(arg.annotation)
+        if arg.arg in {"request", "db", "self"} or ann in {None, "Request", "str", "int", "bool"}:
+            continue
+        if "User" in (ann or "") and ("current_user" in arg.arg or "Depends" in ast.dump(func_node.args)):
+            auth_required = True
+            continue
+        if request_schema is None and ann and ann[0].isupper():
+            request_schema = ann
+    if "get_current_user" in ast.dump(func_node.args) or "current_human" in ast.dump(func_node.args):
+        auth_required = True
+
+    return {
+        "method": method_lower.upper(),
+        "path": full_path,
+        "handler": func_node.name,
+        "request_schema": request_schema,
+        "response_schema": response_schema,
+        "auth_required": auth_required,
+        "line": func_node.lineno,
+    }
+
+
 class _SymbolVisitor(ast.NodeVisitor):
-    def __init__(self) -> None:
+    def __init__(self, router_prefixes: dict[str, str]) -> None:
         self.symbols: list[dict[str, Any]] = []
         self.calls: list[dict[str, Any]] = []
+        self.api_endpoints: list[dict[str, Any]] = []
+        self._router_prefixes = router_prefixes
         self._parents: list[str] = []
         self._scopes: list[str] = []
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         qualified = _qualified_name(self._parents, node.name)
+        bases = [_annotation(base) for base in node.bases]
+        model_fields = (
+            _extract_model_fields(node)
+            if any("BaseModel" in (b or "") for b in bases)
+            else []
+        )
         self.symbols.append(
             {
                 "kind": "class",
@@ -137,10 +238,11 @@ class _SymbolVisitor(ast.NodeVisitor):
                 "public": not node.name.startswith("_") and not self._parents,
                 "line": node.lineno,
                 "end_line": node.end_lineno,
-                "bases": [_annotation(base) for base in node.bases],
+                "bases": bases,
                 "decorators": [_annotation(decorator) for decorator in node.decorator_list],
                 "parameters": [],
                 "returns": None,
+                "fields": model_fields,
             }
         )
         self._parents.append(node.name)
@@ -158,6 +260,10 @@ class _SymbolVisitor(ast.NodeVisitor):
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         qualified = _qualified_name(self._parents, node.name)
         in_class = bool(self._scopes and self._scopes[-1] == "class")
+        for decorator in node.decorator_list:
+            endpoint = _extract_fastapi_endpoint(decorator, node, self._router_prefixes)
+            if endpoint is not None:
+                self.api_endpoints.append(endpoint)
         self.symbols.append(
             {
                 "kind": "method" if in_class else "function",
@@ -203,11 +309,14 @@ def analyze_source(path: str, source: str) -> dict[str, Any]:
     relative = PurePosixPath(path).as_posix()
     result: dict[str, Any] = {
         "path": relative,
+        "language": "python",
         "module": _module_name(relative),
+        "is_test": is_test_path(relative),
         "syntax_error": None,
         "symbols": [],
         "imports": [],
         "calls": [],
+        "api_endpoints": [],
     }
     try:
         tree = ast.parse(source, filename=relative, type_comments=True)
@@ -219,7 +328,8 @@ def analyze_source(path: str, source: str) -> dict[str, Any]:
         }
         return result
 
-    visitor = _SymbolVisitor()
+    router_prefixes = _extract_router_prefixes(tree)
+    visitor = _SymbolVisitor(router_prefixes)
     visitor.visit(tree)
     for node in tree.body:
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
@@ -301,55 +411,28 @@ def analyze_source(path: str, source: str) -> dict[str, Any]:
             ]
         else:
             continue
-        for bound_name, imported_name in bindings:
-            visitor.symbols.append(
-                {
-                    "kind": "imported_symbol",
-                    "name": bound_name,
-                    "qualified_name": bound_name,
-                    "public": not bound_name.startswith("_"),
-                    "line": node.lineno,
-                    "end_line": node.end_lineno,
-                    "bases": [],
-                    "decorators": [],
-                    "parameters": [],
-                    "returns": None,
-                    "imported_name": imported_name,
-                }
-            )
-    result.update(
-        symbols=sorted(visitor.symbols, key=lambda symbol: (symbol["line"], symbol["qualified_name"])),
-        imports=sorted(imports, key=lambda item: (item["line"], item["module"], item["name"] or "")),
-        calls=sorted(visitor.calls, key=lambda item: (item["line"], item["column"])),
-    )
+        for local_name, target in bindings:
+            if not local_name.startswith("_"):
+                visitor.symbols.append(
+                    {
+                        "kind": "reexport",
+                        "name": local_name,
+                        "qualified_name": local_name,
+                        "public": True,
+                        "line": node.lineno,
+                        "end_line": node.end_lineno,
+                        "bases": [],
+                        "decorators": [],
+                        "parameters": [],
+                        "returns": target,
+                    }
+                )
+
+    result["symbols"] = visitor.symbols
+    result["imports"] = imports
+    result["calls"] = visitor.calls
+    result["api_endpoints"] = visitor.api_endpoints
     return result
-
-
-def _validate_exclusions(exclusions: list[str] | None) -> list[str]:
-    validated: list[str] = []
-    for pattern in exclusions or []:
-        if (
-            not pattern
-            or len(pattern) > 1000
-            or "\0" in pattern
-            or pattern.startswith(("/", "\\"))
-            or any(part == ".." for part in pattern.replace("\\", "/").split("/"))
-        ):
-            raise AnalysisInputError("exclusions must be repository-relative patterns")
-        validated.append(pattern.replace("\\", "/").strip("/"))
-    return validated
-
-
-def is_excluded_path(path: str, exclusions: list[str] | None) -> bool:
-    normalized = path.replace("\\", "/")
-    return any(
-        fnmatch.fnmatchcase(normalized, pattern)
-        or (
-            not any(character in pattern for character in "*?[")
-            and normalized.startswith(pattern.rstrip("/") + "/")
-        )
-        for pattern in _validate_exclusions(exclusions)
-    )
 
 
 def scan_python_sources(
@@ -357,69 +440,4 @@ def scan_python_sources(
     exclusions: list[str] | None = None,
 ) -> dict[str, ScannedSource]:
     """Read bounded regular Python files under a trusted repository root."""
-    root = Path(repository_root).resolve(strict=True)
-    if not root.is_dir():
-        raise AnalysisInputError("configured repository is not a directory")
-    patterns = _validate_exclusions(exclusions)
-    results: dict[str, ScannedSource] = {}
-    total_bytes = 0
-
-    for current, directories, filenames in os.walk(root, topdown=True, followlinks=False):
-        current_path = Path(current)
-        relative_directory = current_path.relative_to(root).as_posix()
-        directories[:] = sorted(
-            directory
-            for directory in directories
-            if directory not in DEFAULT_EXCLUDED_DIRECTORIES
-            and not (current_path / directory).is_symlink()
-            and not any(
-                fnmatch.fnmatchcase(
-                    (PurePosixPath(relative_directory) / directory).as_posix(),
-                    pattern,
-                )
-                for pattern in patterns
-            )
-        )
-        for filename in sorted(filenames):
-            if not filename.endswith(".py"):
-                continue
-            file_path = current_path / filename
-            if file_path.is_symlink() or not file_path.is_file():
-                continue
-            relative = file_path.relative_to(root).as_posix()
-            if any(fnmatch.fnmatchcase(relative, pattern) for pattern in patterns):
-                continue
-            if len(results) >= MAX_FILES:
-                raise AnalysisInputError(f"repository contains more than {MAX_FILES} Python files")
-            try:
-                size = file_path.stat().st_size
-                if size > MAX_FILE_BYTES:
-                    results[relative] = ScannedSource(
-                        relative,
-                        "",
-                        None,
-                        f"file exceeds the analysis size limit ({MAX_FILE_BYTES} bytes)",
-                    )
-                    continue
-                if total_bytes + size > MAX_TOTAL_BYTES:
-                    results[relative] = ScannedSource(
-                        relative,
-                        "",
-                        None,
-                        f"repository exceeds the source budget ({MAX_TOTAL_BYTES} bytes)",
-                    )
-                    continue
-                total_bytes += size
-                with tokenize.open(file_path) as source_file:
-                    source = source_file.read()
-            except (OSError, UnicodeError, SyntaxError) as error:
-                results[relative] = ScannedSource(
-                    relative,
-                    "",
-                    None,
-                    f"could not read source: {type(error).__name__}",
-                )
-                continue
-            content_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
-            results[relative] = ScannedSource(relative, content_hash, source)
-    return results
+    return scan_project_sources(repository_root, exclusions, languages={"python"})

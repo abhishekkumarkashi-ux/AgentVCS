@@ -162,14 +162,22 @@ class IntelligenceService:
                     (project_id, now_text),
                 ).fetchall()
             graph = json.loads(latest["graph_json"]) if latest else {"nodes": [], "edges": []}
-            source_impact = {
-                item["path"]
-                for item in blast_radius(graph, sorted(source_paths), depth=3)["affected_files"]
-            } if source_paths else set()
-            target_impact = {
-                item["path"]
-                for item in blast_radius(graph, sorted(target_paths), depth=3)["affected_files"]
-            } if target_paths else set()
+            source_blast = blast_radius(graph, sorted(source_paths), depth=3) if source_paths else {"affected_files": []}
+            target_blast = blast_radius(graph, sorted(target_paths), depth=3) if target_paths else {"affected_files": []}
+            source_impact = {item["path"] for item in source_blast["affected_files"]}
+            target_impact = {item["path"] for item in target_blast["affected_files"]}
+            cross_lang_overlap = sorted(
+                {
+                    item["path"]
+                    for item in source_blast["affected_files"]
+                    if item.get("cross_language") and item["path"] in target_paths
+                }
+                | {
+                    item["path"]
+                    for item in target_blast["affected_files"]
+                    if item.get("cross_language") and item["path"] in source_paths
+                }
+            )
             dependency_overlap = sorted((source_impact & target_paths) | (target_impact & source_paths))
             relevant_files = set(changed_paths) | source_impact | target_impact
             claims_by_id: dict[str, dict[str, Any]] = {}
@@ -242,7 +250,17 @@ class IntelligenceService:
                         "explanation": "Both branches changed these files; Git may still merge them cleanly.",
                     }
                 )
-            if dependency_overlap:
+            if cross_lang_overlap:
+                evidence.append(
+                    {
+                        "kind": "cross_language_dependency_overlap",
+                        "confirmed": False,
+                        "confidence": "medium",
+                        "files": cross_lang_overlap,
+                        "explanation": "Cross-language OpenAPI/AST analysis links backend and frontend changes across branches.",
+                    }
+                )
+            elif dependency_overlap:
                 evidence.append(
                     {
                         "kind": "dependency_overlap",
@@ -707,6 +725,12 @@ class IntelligenceService:
                    ORDER BY created_at DESC, rowid DESC LIMIT 20""",
                 (project_id,),
             ).fetchall()
+            contract_rows = connection.execute(
+                """SELECT id, claim_id, agent_id, target, kind, expected_impact, status, blast_json, created_at
+                   FROM contracts WHERE project_id = ? AND status = 'proposed'
+                   ORDER BY created_at DESC, id DESC LIMIT 50""",
+                (project_id,),
+            ).fetchall()
         claims = [dict(row) for row in claim_rows]
         graph = json.loads(latest["graph_json"]) if latest else {"nodes": [], "edges": []}
         risks: dict[str, dict[str, Any]] = {}
@@ -858,17 +882,343 @@ class IntelligenceService:
                 ],
                 "Review the forecast evidence and coordinate before attempting a merge.",
             )
+
+        # Cross-language & endpoint-consumer risk detection
+        endpoint_nodes = [
+            node for node in graph.get("nodes", []) if node.get("kind") == "endpoint"
+        ]
+        for ep in endpoint_nodes:
+            provider_paths = set(ep.get("source_files", [])) | set(ep.get("schema_files", []))
+            consumer_paths = {c["path"] for c in ep.get("consumers", []) if c.get("path")}
+            if not provider_paths or not consumer_paths:
+                continue
+            provider_claims = [
+                c for c in claims if any(paths_overlap(c["path"], p) for p in provider_paths)
+            ]
+            consumer_claims = [
+                c for c in claims if any(paths_overlap(c["path"], p) for p in consumer_paths)
+            ]
+            for pc in provider_claims:
+                for cc in consumer_claims:
+                    if pc["agent_id"] != cc["agent_id"]:
+                        add_risk(
+                            "shared_api_contract_conflict",
+                            [pc["path"], cc["path"], ep["endpoint_id"]],
+                            [pc["agent_id"], cc["agent_id"]],
+                            "high",
+                            [
+                                {
+                                    "kind": "endpoint_contract_coupling",
+                                    "endpoint_id": ep["endpoint_id"],
+                                    "provider_claim": pc["claim_id"],
+                                    "consumer_claim": cc["claim_id"],
+                                }
+                            ],
+                            f"Coordinate request/response schema for {ep['endpoint_id']} before merging.",
+                        )
+
+        all_claimed_paths = [c["path"] for c in claims]
+        for c in claims:
+            impact = blast_radius(graph, [c["path"]], depth=4)
+            affected_files = impact.get("affected_files", [])
+            cross_lang = impact.get("cross_language_dependencies", [])
+            affected_tests = impact.get("affected_tests", [])
+            if len(affected_files) >= 4 or cross_lang:
+                add_risk(
+                    "high_impact_shared_module",
+                    [c["path"], *(item["path"] for item in affected_files[:6])],
+                    [c["agent_id"]],
+                    "medium",
+                    [
+                        {
+                            "kind": "blast_radius",
+                            "affected_count": len(affected_files),
+                            "cross_language_count": len(cross_lang),
+                        }
+                    ],
+                    "Share contract expectations early and run downstream integration tests.",
+                )
+            unclaimed_tests = [
+                t["path"]
+                for t in affected_tests
+                if not any(paths_overlap(t["path"], held) for held in all_claimed_paths)
+            ]
+            if unclaimed_tests:
+                add_risk(
+                    "affected_test_not_updated",
+                    [c["path"], *unclaimed_tests[:6]],
+                    [c["agent_id"]],
+                    "low",
+                    [
+                        {
+                            "kind": "unclaimed_affected_tests",
+                            "tests": unclaimed_tests[:10],
+                        }
+                    ],
+                    "Run or update the impacted test suites after completing edits.",
+                )
+
+        for crow in contract_rows:
+            blast_info = json.loads(crow["blast_json"] or "{}")
+            affected = sorted(set(blast_info.get("affected_files", [])) | {crow["target"]})
+            impacted_owners = sorted(
+                {
+                    c["agent_id"]
+                    for c in claims
+                    if c["agent_id"] != crow["agent_id"]
+                    and any(
+                        not str(p).startswith("/")
+                        and not str(p).startswith("endpoint:")
+                        and paths_overlap(c["path"], p)
+                        for p in affected
+                    )
+                }
+            )
+            if impacted_owners or any(c["claim_id"] == crow["claim_id"] for c in claims):
+                add_risk(
+                    "unreleased_interface_change",
+                    affected[:10],
+                    sorted({crow["agent_id"], *impacted_owners}),
+                    "medium",
+                    [
+                        {
+                            "kind": "proposed_contract",
+                            "contract_id": crow["id"],
+                            "target": crow["target"],
+                            "contract_kind": crow["kind"],
+                        }
+                    ],
+                    "Ensure downstream claim owners read the contract notice and validate compatibility.",
+                )
+
+        sorted_risks = sorted(
+            risks.values(),
+            key=lambda item: (
+                {"critical": 0, "high": 1, "medium": 2, "low": 3}[item["severity"]],
+                item["risk_type"],
+                item["affected_resources"],
+            ),
+        )[:100]
+        hard_categories = {"overlapping_claims"}
+        contract_categories = {"interface_change", "shared_api_contract_conflict", "unreleased_interface_change"}
         return {
             "project_id": project_id,
             "generated_at": timestamp(now),
-            "risks": sorted(
-                risks.values(),
-                key=lambda item: (
-                    {"critical": 0, "high": 1, "medium": 2, "low": 3}[item["severity"]],
-                    item["risk_type"],
-                    item["affected_resources"],
-                ),
-            )[:100],
+            "risks": sorted_risks,
+            "risk_breakdown": {
+                "hard_ownership_conflicts": [r for r in sorted_risks if r["risk_type"] in hard_categories],
+                "contract_compatibility_risks": [r for r in sorted_risks if r["risk_type"] in contract_categories],
+                "advisory_dependency_risks": [
+                    r for r in sorted_risks if r["risk_type"] not in (hard_categories | contract_categories)
+                ],
+            },
+        }
+
+    def pre_claim_context(
+        self,
+        project_id: str,
+        human_id: str,
+        paths: list[str],
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Return read-only ownership, dependency, API contract, and risk context before claiming."""
+        from server.services.paths import normalize_path
+
+        requested = sorted({normalize_path(p) for p in paths})
+        if not requested:
+            raise ValueError("at least one path is required")
+        now = self.clock()
+        now_text = timestamp(now)
+        with self.repository.read() as connection:
+            self._require_project_member(connection, project_id, human_id)
+            if agent_id is not None:
+                self._require_agent(connection, project_id, agent_id, human_id)
+            claim_rows = connection.execute(
+                """SELECT c.id AS claim_id, c.agent_id, c.branch, c.intent,
+                          c.lease_expires_at, cp.path, cp.mode, a.tool, a.label, h.name AS human
+                   FROM claims c
+                   JOIN claim_paths cp ON cp.claim_id = c.id
+                   JOIN agents a ON a.id = c.agent_id
+                   JOIN humans h ON h.id = a.human_id
+                   WHERE c.project_id = ? AND c.status = 'active' AND c.lease_expires_at > ?""",
+                (project_id, now_text),
+            ).fetchall()
+            latest = connection.execute(
+                """SELECT id, graph_json, changes_json FROM analysis_runs
+                   WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                (project_id,),
+            ).fetchone()
+            declared_contracts = connection.execute(
+                """SELECT id, agent_id, target, kind, before_text, after_text, expected_impact, status, created_at
+                   FROM contracts WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT 30""",
+                (project_id,),
+            ).fetchall()
+
+        graph = json.loads(latest["graph_json"]) if latest else {"nodes": [], "edges": []}
+        impact = blast_radius(graph, requested, depth=4)
+        forward_related: set[str] = set()
+        req_file_nodes = {f"file:{p}" for p in requested}
+        for edge in graph.get("edges", []):
+            target_ref = edge.get("target") or ""
+            if edge.get("source") in req_file_nodes and target_ref.startswith("file:"):
+                forward_related.add(target_ref.removeprefix("file:"))
+
+        related_paths = sorted(
+            ({item["path"] for item in impact.get("affected_files", [])} | forward_related) - set(requested)
+        )
+        related_endpoints = []
+        search_scope = set(requested) | set(related_paths)
+        for node in graph.get("nodes", []):
+            if node.get("kind") != "endpoint":
+                continue
+            ep_files = set(node.get("source_files", [])) | set(node.get("schema_files", [])) | {
+                c["path"] for c in node.get("consumers", []) if c.get("path")
+            }
+            if ep_files & search_scope:
+                related_endpoints.append(
+                    {
+                        "endpoint_id": node.get("endpoint_id"),
+                        "method": node.get("method"),
+                        "path": node.get("path"),
+                        "auth_required": node.get("auth_required", False),
+                        "request_schema": node.get("request_schema"),
+                        "response_schema": node.get("response_schema"),
+                        "consumer_files": sorted({c["path"] for c in node.get("consumers", []) if c.get("path")}),
+                    }
+                )
+
+        existing_owners = []
+        active_dependent_claims = []
+        hard_conflicts = []
+        for row in claim_rows:
+            if agent_id is not None and row["agent_id"] == agent_id:
+                continue
+            claim_info = {
+                "claim_id": row["claim_id"],
+                "agent_id": row["agent_id"],
+                "human": row["human"],
+                "tool": row["tool"],
+                "label": row["label"],
+                "path": row["path"],
+                "mode": row["mode"],
+                "intent": row["intent"],
+                "lease_expires_at": row["lease_expires_at"],
+            }
+            if any(paths_overlap(req, row["path"]) for req in requested):
+                existing_owners.append(claim_info)
+                if row["mode"] == "exclusive":
+                    hard_conflicts.append(
+                        {
+                            "risk_type": "direct_ownership_conflict",
+                            "path": row["path"],
+                            "owner_agent": row["agent_id"],
+                            "owner_label": row["label"],
+                            "reason": f"Exclusive claim {row['claim_id']} is already active on {row['path']}.",
+                        }
+                    )
+            elif any(paths_overlap(rel, row["path"]) for rel in related_paths):
+                active_dependent_claims.append(claim_info)
+
+        def _safe_overlap(left: str, right: str) -> bool:
+            if not left or not right:
+                return False
+            if left.startswith(("/", "endpoint:")) or right.startswith(("/", "endpoint:")):
+                return False
+            try:
+                return paths_overlap(left, right)
+            except ValueError:
+                return False
+
+        recent_contract_changes = [
+            {
+                "id": row["id"],
+                "agent_id": row["agent_id"],
+                "target": row["target"],
+                "kind": row["kind"],
+                "expected_impact": row["expected_impact"],
+                "status": row["status"],
+                "created_at": row["created_at"],
+            }
+            for row in declared_contracts
+            if row["target"] in search_scope
+            or any(ep["endpoint_id"] == row["target"] for ep in related_endpoints)
+            or any(_safe_overlap(row["target"], p) for p in search_scope)
+        ][:30]
+
+        advisory_risks: list[dict[str, Any]] = []
+        contract_risks: list[dict[str, Any]] = []
+        if active_dependent_claims:
+            advisory_risks.append(
+                {
+                    "risk_type": "dependency_change_conflict",
+                    "severity": "medium",
+                    "affected_paths": sorted({c["path"] for c in active_dependent_claims}),
+                    "affected_agents": sorted({c["agent_id"] for c in active_dependent_claims}),
+                    "reason": "Other agents hold active claims on statically related or downstream files.",
+                }
+            )
+        if len(impact.get("affected_files", [])) >= 4 or impact.get("cross_language_dependencies"):
+            advisory_risks.append(
+                {
+                    "risk_type": "high_impact_shared_module",
+                    "severity": "medium",
+                    "affected_count": len(impact.get("affected_files", [])),
+                    "cross_language_count": len(impact.get("cross_language_dependencies", [])),
+                    "reason": "Requested paths fan out to downstream consumers across the dependency graph.",
+                }
+            )
+        if impact.get("affected_tests"):
+            advisory_risks.append(
+                {
+                    "risk_type": "affected_test_not_updated",
+                    "severity": "low",
+                    "tests": [t["path"] for t in impact["affected_tests"]],
+                    "reason": "Dependent tests cover behavior in the blast radius of these paths.",
+                }
+            )
+        if recent_contract_changes:
+            contract_risks.append(
+                {
+                    "risk_type": "unreleased_interface_change",
+                    "severity": "medium",
+                    "contracts": recent_contract_changes[:10],
+                    "reason": "Recent contract declarations affect the requested or related paths.",
+                }
+            )
+        if related_endpoints and active_dependent_claims:
+            contract_risks.append(
+                {
+                    "risk_type": "shared_api_contract_conflict",
+                    "severity": "high",
+                    "endpoints": [ep["endpoint_id"] for ep in related_endpoints],
+                    "reason": "Active claims span both provider and consumer sides of shared API contracts.",
+                }
+            )
+
+        recommendations: list[str] = []
+        if hard_conflicts:
+            recommendations.append("Resolve exclusive ownership overlap or request a shared claim before editing.")
+        else:
+            recommendations.append("No hard exclusive ownership conflict blocks claiming these paths.")
+        if contract_risks:
+            recommendations.append("Review related API endpoint contracts and recent contract declarations first.")
+        if advisory_risks:
+            recommendations.append("Coordinate with downstream claim holders and run affected tests after editing.")
+
+        return {
+            "project_id": project_id,
+            "generated_at": now_text,
+            "paths": requested,
+            "safe_to_claim": not hard_conflicts,
+            "existing_owners": existing_owners[:100],
+            "related_files": impact.get("affected_files", [])[:200],
+            "related_api_contracts": sorted(related_endpoints, key=lambda ep: ep["endpoint_id"])[:100],
+            "active_dependent_claims": active_dependent_claims[:100],
+            "recent_contract_changes": recent_contract_changes,
+            "hard_conflicts": hard_conflicts[:100],
+            "advisory_dependency_risks": advisory_risks,
+            "contract_compatibility_risks": contract_risks,
+            "recommendations": recommendations,
         }
 
     def situational_brief(

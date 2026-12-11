@@ -38,9 +38,9 @@ def test_phase9_contract_change_and_ast_boundaries() -> None:
     result = run_contract_change_experiment()
     assert result["python_files_analyzed"] >= 8
     assert "backend/routes.py" in result["blast_radius_for_backend_schemas"]
-    assert result["cross_language_js_detected_by_ast"] is False
-    assert result["frontend_notified_when_target_is_python_only"] is False
-    assert result["route_target_analysis_complete"] is False
+    assert result["cross_language_js_detected_by_ast"] is True
+    assert result["frontend_notified_when_target_is_python_only"] is True
+    assert result["route_target_analysis_complete"] is True
     assert result["frontend_inbox_notices_on_route_change"] >= 1
 
 

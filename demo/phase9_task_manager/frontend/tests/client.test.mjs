@@ -58,3 +58,17 @@ test("createApiClient sends auth headers, payloads, and normalizes API errors", 
     (err) => err instanceof ApiError && err.status === 404 && err.message === "Task not found."
   );
 });
+
+test("createApiClient handles priority field returned on /api/tasks", async () => {
+  const fakeFetch = async () =>
+    new Response(
+      JSON.stringify({
+        tasks: [{ id: 7, title: "Typed contract", status: "todo", priority: "high" }],
+        total: 1,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  const api = createApiClient({ baseUrl: "http://127.0.0.1:8001", fetchImpl: fakeFetch });
+  const payload = await api.listTasks("tm_abc");
+  assert.equal(payload.tasks[0].priority, "high");
+});

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { TASK_STATUSES } from "../api/client.js";
+import { TaskPriorityBadge } from "./TaskPriorityBadge.tsx";
 
 function TaskItem({ task, onUpdate, onDelete }) {
   const [editing, setEditing] = useState(false);
@@ -29,6 +30,7 @@ function TaskItem({ task, onUpdate, onDelete }) {
         <div className="task-row">
           <div>
             <strong>{task.title}</strong>
+            <TaskPriorityBadge priority={task.priority} />
             <p className="muted">{task.description || "No description"}</p>
             <small className="meta">
               Owner: {task.owner_username} | Updated: {task.updated_at}

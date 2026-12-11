@@ -127,8 +127,10 @@ def check_readiness(repository: Repository) -> tuple[bool, dict[str, str]]:
             if migrations_table is None:
                 return False, {"status": "not_ready", "database": "uninitialized"}
         return True, {"status": "ready", "database": "ok"}
-    except sqlite3.Error:
-        return False, {"status": "not_ready", "database": "unavailable"}
+    except Exception as exc:
+        if isinstance(exc, (sqlite3.Error, OSError, RuntimeError)) or type(exc).__module__.startswith("psycopg"):
+            return False, {"status": "not_ready", "database": "unavailable"}
+        raise
 
 
 def query_database_metrics(repository: Repository) -> dict[str, Any]:
@@ -161,7 +163,9 @@ def query_database_metrics(repository: Repository) -> dict[str, Any]:
             "claim_conflicts_total": int(claim_conflicts_total),
             "claim_expirations_total": int(claim_expirations_total),
         }
-    except sqlite3.Error:
+    except Exception as exc:
+        if not (isinstance(exc, (sqlite3.Error, OSError, RuntimeError)) or type(exc).__module__.startswith("psycopg")):
+            raise
         return {
             "database_available": False,
             "active_agents": 0,

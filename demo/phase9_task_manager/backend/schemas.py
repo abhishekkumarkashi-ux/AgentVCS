@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 TaskStatus = Literal["todo", "in_progress", "done"]
+TaskPriority = Literal["low", "medium", "high"]
 
 
 class UserRegister(BaseModel):
@@ -51,6 +52,7 @@ class TaskResponse(BaseModel):
     title: str
     description: str
     status: TaskStatus
+    priority: TaskPriority = "medium"
     owner_id: int
     owner_username: str
     created_at: str
