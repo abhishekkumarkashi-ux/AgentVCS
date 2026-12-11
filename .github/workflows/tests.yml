@@ -26,6 +26,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
           python -m pip check
+      - name: Install Phase 9 task manager frontend dependencies
+        run: npm ci
+        working-directory: demo/phase9_task_manager/frontend
       - name: Compile Python modules and validate configs
         run: |
           python -m compileall -q server cli agentvcs_mcp web action demo tests
@@ -37,6 +40,9 @@ jobs:
       - name: Test sample application
         run: python -m pytest -q
         working-directory: demo/sample_project
+      - name: Test Phase 9 task manager application
+        run: python -m pytest -q
+        working-directory: demo/phase9_task_manager/backend/tests
       - name: Benchmark smoke test
         run: python -m demo.benchmark --iterations 20 --warmup 2
 
