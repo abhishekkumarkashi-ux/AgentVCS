@@ -65,6 +65,7 @@ def test_sqlite_wal_and_foreign_keys_are_enabled(ledger):
         "005_phase4_analysis",
         "006_phase5_intelligence",
         "007_phase7_tokens_and_audit",
+        "008_phase11_orchestration",
     ]
 
 
