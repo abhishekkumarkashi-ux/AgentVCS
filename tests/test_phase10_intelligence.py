@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from demo.phase10_benchmark import run_phase10_benchmark
 from demo.phase10_experiments import run_phase10_contract_experiment
 from server.analysis.graph import blast_radius, build_dependency_graph
 from server.analysis.js_ts_ast import analyze_js_ts_source
@@ -160,3 +161,30 @@ def test_pre_claim_context_separates_hard_conflicts_from_advisory_risks(tmp_path
     assert not advisory["hard_conflicts"]
     assert advisory["active_dependent_claims"]
     assert advisory["advisory_dependency_risks"]
+
+
+def test_phase10_benchmark_smoke_and_isolation() -> None:
+    report = run_phase10_benchmark(worker_counts=(2, 4), op_iterations=3)
+    assert len(report["sqlite_contention"]) == 2
+    assert all(row["granted"] == 1 and row["errors"] == 0 for row in report["sqlite_contention"])
+    assert report["graph_metrics"]["node_count"] >= 10
+    assert report["graph_metrics"]["resolved_dependencies"] >= 5
+    ops = report["operations"]
+    for key in (
+        "claim_acquisition",
+        "claim_rejection",
+        "heartbeat",
+        "notice_delivery",
+        "ledger_retrieval",
+        "python_analysis",
+        "javascript_analysis",
+        "typescript_tsx_analysis",
+        "cross_language_graph",
+        "openapi_contract_mapping",
+        "blast_radius",
+        "merge_forecasting",
+        "event_replay",
+        "concurrent_project_isolation",
+    ):
+        assert ops[key]["count"] >= 1
+    assert ops["concurrent_project_isolation"]["isolation_breaches"] == 0
