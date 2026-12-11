@@ -722,3 +722,45 @@ def test_dashboard_serves_phase10_cross_language_controls_with_csp(tmp_path):
     assert js.status_code == 200
     assert "/analysis/api-consumers" in js.text
     assert "/analysis/contract-compatibility" in js.text
+
+
+def test_dashboard_serves_orchestration_center_with_csp(tmp_path):
+    app = create_app(str(tmp_path / "dash_p11.db"))
+    client = TestClient(app)
+
+    html = client.get("/dashboard")
+    assert html.status_code == 200
+    assert "script-src 'self'" in html.headers.get("Content-Security-Policy", "")
+    for element_id in (
+        "orchestration-center",
+        "orch-agent-filter",
+        "orch-status-filter",
+        "orch-priority-filter",
+        "orch-risk-filter",
+        "orch-language-filter",
+        "orch-plan-form",
+        "orch-goal-input",
+        "orchestration-dag",
+        "orchestration-plans",
+        "orchestration-tasks",
+        "orchestration-capabilities",
+        "orchestration-recommendations",
+        "orchestration-approvals",
+        "orchestration-recovery",
+        "orchestration-risks",
+    ):
+        assert element_id in html.text
+
+    js = client.get("/static/dashboard.js")
+    assert js.status_code == 200
+    for endpoint in (
+        "/orchestration/plans",
+        "/orchestration/capabilities",
+        "/orchestration/recovery",
+        "/orchestration/risks",
+        "/orchestration/approvals",
+    ):
+        assert endpoint in js.text
+    assert "innerHTML" not in js.text
+    assert "eval(" not in js.text
+
