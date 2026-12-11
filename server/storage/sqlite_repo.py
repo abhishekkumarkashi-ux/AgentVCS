@@ -69,10 +69,6 @@ class SQLiteRepository:
             raise
         finally:
             connection.close()
-        if os.name == "posix" and self.database_path != ":memory:":
-            db_file = Path(self.database_path)
-            if db_file.exists() and db_file.stat().st_uid == os.getuid():
-                os.chmod(db_file, 0o600)
 
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
@@ -81,7 +77,3 @@ class SQLiteRepository:
             yield connection
         finally:
             connection.close()
-        if os.name == "posix" and self.database_path != ":memory:":
-            db_file = Path(self.database_path)
-            if db_file.exists() and db_file.stat().st_uid == os.getuid():
-                os.chmod(db_file, 0o600)
