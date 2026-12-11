@@ -28,7 +28,9 @@ avcs doctor --strict
     - Docker: `docker compose exec agentvcs avcs admin recover-token --confirm`
   - Store the printed token immediately; it is shown once and revokes prior admin tokens by default.
 - **HTTP 403 `human is not a member of this project`:**
-  - Grant membership with an admin token: `PUT /projects/{project_id}/members/{human_id}`.
+  - Grant membership with an admin token: `avcs project add-member --project-id <project-id> --human-id <human-id>` (or inspect current members via `avcs project members --project-id <project-id>`).
+- **HTTP 503 `Database temporarily unavailable` or `/readyz` `not_ready`:**
+  - Verify the SQLite file or PostgreSQL instance is online and readable, check `avcs db info` for configuration conflicts, and ensure no other non-WAL exclusive lock holds the database.
 
 ## MCP Integration
 
