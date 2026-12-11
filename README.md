@@ -263,6 +263,14 @@ Both use scripted MCP stdio clients, not autonomous LLM agents, and operate on i
 `python -m demo.benchmark --iterations 200 --warmup 20 --suite extended` for local
 latency, concurrency, replay, and analysis measurements.
 
+### Phase 9 real-world validation & multi-agent collaboration
+
+- Validation application: `demo/phase9_task_manager/` (FastAPI + SQLite backend, React + Vite frontend)
+- Reproducible multi-agent Codex CLI runner: `python -m demo.phase9_codex_collab`
+- Conflict, contract-change, E2E, recovery & security suite: `python -m demo.phase9_experiments`
+- Concurrency (2/4/8/16 workers) & coordination benchmark: `python -m demo.phase9_benchmark`
+- Full Phase 9 architecture, experiment findings, and verification evidence: [`docs/phase9/results.md`](docs/phase9/results.md)
+
 `docker compose up --build -d` runs a hardened non-root (`10001:10001`), read-only
 root container with `/readyz` health checks and a persistent `agentvcs-data` SQLite
 volume at `/data/agentvcs.db`. Initialize the container DB with

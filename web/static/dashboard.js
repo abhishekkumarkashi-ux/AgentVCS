@@ -7,6 +7,53 @@
   let projectId = "";
   let streamController = null;
   let lastEventId = 0;
+  let latestOverview = null;
+
+  const eventCategory = (event) => {
+    const type = String(event.type || "");
+    if (type.includes("contested") || type.includes("stale") || type.includes("fail")) return "conflicts";
+    if (type.includes("verification") && event.payload && event.payload.outcome && event.payload.outcome !== "passed") return "conflicts";
+    if (type.startsWith("claim.")) return "claims";
+    if (type.startsWith("contract.") || type.startsWith("notice.")) return "contracts";
+    if (type.startsWith("decision.") || type.startsWith("verification.")) return "decisions";
+    return "other";
+  };
+
+  const renderTimeline = () => {
+    if (!latestOverview) return;
+    const events = document.querySelector("#events");
+    const agentFilter = document.querySelector("#timeline-agent-filter").value;
+    const categoryFilter = document.querySelector("#timeline-category-filter").value;
+    const order = document.querySelector("#timeline-order").value;
+    const agentLookup = new Map(latestOverview.agents.map((agent) => [agent.id, `${agent.label} (${agent.tool})`]));
+
+    const filtered = latestOverview.events.filter((event) => {
+      if (agentFilter && event.agent_id !== agentFilter) return false;
+      if (categoryFilter && eventCategory(event) !== categoryFilter) return false;
+      return true;
+    });
+    const ordered = [...filtered].sort((a, b) => (order === "desc" ? b.seq - a.seq : a.seq - b.seq));
+    const contestedCount = latestOverview.events.filter((event) => eventCategory(event) === "conflicts").length;
+    const summaryEl = document.querySelector("#timeline-summary");
+    if (summaryEl) {
+      summaryEl.textContent = `Showing ${ordered.length} of ${latestOverview.events.length} event(s) · ${contestedCount} contested/failure event(s).`;
+    }
+
+    events.replaceChildren();
+    ordered.forEach((event) => {
+      const row = document.createElement("li");
+      const label = document.createElement("strong");
+      label.textContent = `#${event.seq} ${event.type}`;
+      const actor = event.agent_id ? (agentLookup.get(event.agent_id) || event.agent_id) : "system";
+      row.append(label, document.createTextNode(` · ${actor} · ${date(event.ts)} · ${JSON.stringify(event.payload)}`));
+      events.append(row);
+    });
+    if (!ordered.length) {
+      const empty = document.createElement("li");
+      empty.textContent = "No events match the selected agent/category filter.";
+      events.append(empty);
+    }
+  };
 
   const setStatus = (message) => { status.textContent = message; };
   const makeItem = (title, detail, tags = []) => {
@@ -90,16 +137,26 @@
     )));
     if (!overview.inbox.length) inbox.append(makeItem("Inbox clear", "No notices are addressed to you."));
 
-    const events = document.querySelector("#events");
-    events.replaceChildren();
+    latestOverview = overview;
+    const agentSelect = document.querySelector("#timeline-agent-filter");
+    const prevAgent = agentSelect.value;
+    agentSelect.replaceChildren();
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = "All agents";
+    agentSelect.append(allOpt);
+    overview.agents.forEach((agent) => {
+      const opt = document.createElement("option");
+      opt.value = agent.id;
+      opt.textContent = `${agent.label} (${agent.tool})`;
+      agentSelect.append(opt);
+    });
+    agentSelect.value = overview.agents.some((a) => a.id === prevAgent) ? prevAgent : "";
+
     overview.events.forEach((event) => {
-      const row = document.createElement("li");
-      const label = document.createElement("strong");
-      label.textContent = event.type;
-      row.append(label, document.createTextNode(` · ${date(event.ts)} · ${JSON.stringify(event.payload)}`));
-      events.append(row);
       lastEventId = Math.max(lastEventId, event.seq);
     });
+    renderTimeline();
 
     const contracts = await api(`/analysis/contracts?project_id=${encodeURIComponent(projectId)}`);
     const contractList = document.querySelector("#contracts");
@@ -262,6 +319,10 @@
 
   document.querySelector("#refresh-button").addEventListener("click", () => {
     refresh().then(() => setStatus("Dashboard refreshed.")).catch((error) => setStatus(error.message));
+  });
+  ["#timeline-agent-filter", "#timeline-category-filter", "#timeline-order"].forEach((selector) => {
+    const el = document.querySelector(selector);
+    if (el) el.addEventListener("change", renderTimeline);
   });
   document.querySelector("#analyze-button").addEventListener("click", async () => {
     setStatus("Analyzing the configured checkout…");
