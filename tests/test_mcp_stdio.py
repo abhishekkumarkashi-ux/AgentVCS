@@ -255,6 +255,22 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                         "get_api_consumers",
                         "get_contract_compatibility",
                         "get_pre_claim_context",
+                        "create_execution_plan",
+                        "get_execution_plan",
+                        "preview_execution_plan",
+                        "approve_execution_plan",
+                        "pause_execution_plan",
+                        "resume_execution_plan",
+                        "cancel_execution_plan",
+                        "get_ready_tasks",
+                        "get_task_status",
+                        "report_task_progress",
+                        "submit_task_for_review",
+                        "get_agent_capabilities",
+                        "recommend_task_assignment",
+                        "assign_task",
+                        "get_orchestration_risks",
+                        "get_recovery_recommendations",
                     }
                     claim_tool = next(tool for tool in tools.tools if tool.name == "claim")
                     assert "agent_id" not in claim_tool.inputSchema["properties"]
@@ -264,6 +280,11 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                     )
                     assert "agent_id" not in pre_claim_tool.inputSchema["properties"]
                     assert "project_id" not in pre_claim_tool.inputSchema["properties"]
+                    progress_tool = next(
+                        tool for tool in tools.tools if tool.name == "report_task_progress"
+                    )
+                    assert "agent_id" not in progress_tool.inputSchema["properties"]
+                    assert "project_id" not in progress_tool.inputSchema["properties"]
 
                     ledger_a = await _call(agent_a, "get_ledger")
                     ledger_b = await _call(agent_b, "get_ledger")
@@ -415,6 +436,24 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                     assert pre_ctx["ok"]
                     assert pre_ctx["result"]["safe_to_claim"] is False
                     assert pre_ctx["result"]["hard_conflicts"]
+
+                    orch_plan = await _call(
+                        agent_a,
+                        "create_execution_plan",
+                        {"goal": "Build backend API endpoint and tests", "request_approval": True},
+                    )
+                    assert orch_plan["ok"]
+                    plan_id = orch_plan["result"]["id"]
+                    assert orch_plan["result"]["status"] == "pending_approval"
+                    # Non-admin MCP session A cannot activate plan without admin approval
+                    unapproved_activate = await _call(agent_a, "approve_execution_plan", {"plan_id": plan_id})
+                    assert unapproved_activate["ok"] is False
+                    caps = await _call(agent_a, "get_agent_capabilities")
+                    assert caps["ok"] and len(caps["result"]) >= 2
+                    orch_risks = await _call(agent_a, "get_orchestration_risks", {"plan_id": plan_id})
+                    assert orch_risks["ok"] and "integration_risks" in orch_risks["result"]
+                    recovery = await _call(agent_a, "get_recovery_recommendations")
+                    assert recovery["ok"] and "alerts" in recovery["result"]
 
                     contract = await _call(
                         agent_a,
