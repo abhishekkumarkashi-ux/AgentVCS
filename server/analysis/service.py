@@ -283,14 +283,326 @@ class AnalysisService:
             return parse_openapi_source(scanned.path, scanned.source or "")
         return analyze_source(scanned.path, scanned.source or "")
 
-    def get_graph(self, project_id: str, human_id: str) -> dict[str, Any]:
+    def get_graph(
+        self,
+        project_id: str,
+        human_id: str,
+        *,
+        language: str | None = None,
+        node_type: str | None = None,
+        dependency_type: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        summary_only: bool = False,
+    ) -> dict[str, Any]:
         with self.repository.read() as connection:
             self._require_project_member(connection, project_id, human_id)
             row = self._latest_run(connection, project_id)
         if row is None:
-            return {"snapshot_id": None, "nodes": [], "edges": [], "truncated": False}
+            return {
+                "snapshot_id": None,
+                "nodes": [],
+                "edges": [],
+                "endpoints": [],
+                "unresolved": [],
+                "truncated": False,
+                "total_nodes": 0,
+                "total_edges": 0,
+                "languages": {},
+                "dependency_types": {},
+            }
         graph = json.loads(row["graph_json"])
-        return {"snapshot_id": row["id"], **graph}
+        all_nodes = list(graph.get("nodes", []))
+        all_edges = list(graph.get("edges", []))
+
+        lang_counts: dict[str, int] = {}
+        for node in all_nodes:
+            lang = str(node.get("language") or "unknown")
+            lang_counts[lang] = lang_counts.get(lang, 0) + 1
+
+        dep_counts: dict[str, int] = {}
+        for edge in all_edges:
+            etype = str(edge.get("type") or "unknown")
+            dep_counts[etype] = dep_counts.get(etype, 0) + 1
+
+        filtered_nodes = all_nodes
+        if language:
+            want_lang = language.strip().lower()
+            filtered_nodes = [
+                n for n in filtered_nodes if str(n.get("language") or "").lower() == want_lang
+            ]
+        if node_type:
+            want_kind = node_type.strip().lower()
+            filtered_nodes = [
+                n for n in filtered_nodes if str(n.get("kind") or "").lower() == want_kind
+            ]
+
+        allowed_ids = {n["id"] for n in filtered_nodes}
+        filtered_edges = all_edges
+        if dependency_type:
+            want_dep = dependency_type.strip().lower()
+            filtered_edges = [
+                e for e in filtered_edges if str(e.get("type") or "").lower() == want_dep
+            ]
+        if language or node_type:
+            filtered_edges = [
+                e
+                for e in filtered_edges
+                if e.get("source") in allowed_ids or (e.get("target") in allowed_ids)
+            ]
+
+        total_nodes = len(filtered_nodes)
+        total_edges = len(filtered_edges)
+        safe_offset = max(0, int(offset))
+        bounded_truncated = bool(graph.get("truncated", False))
+        endpoints = list(graph.get("endpoints", []))
+        unresolved = list(graph.get("unresolved", []))
+
+        if summary_only:
+            out_nodes: list[dict[str, Any]] = []
+            out_edges: list[dict[str, Any]] = []
+            endpoints = endpoints[:100]
+            unresolved = unresolved[:100]
+            bounded_truncated = bounded_truncated or total_nodes > 0 or total_edges > 0
+        else:
+            if limit is not None:
+                safe_limit = max(1, min(int(limit), 2000))
+                out_nodes = filtered_nodes[safe_offset : safe_offset + safe_limit]
+                out_edges = filtered_edges[safe_offset : safe_offset + safe_limit]
+                if safe_offset + safe_limit < total_nodes or safe_offset + safe_limit < total_edges:
+                    bounded_truncated = True
+            else:
+                out_nodes = filtered_nodes[safe_offset:] if safe_offset else filtered_nodes
+                out_edges = filtered_edges[safe_offset:] if safe_offset else filtered_edges
+
+        return {
+            "snapshot_id": row["id"],
+            "nodes": out_nodes,
+            "edges": out_edges,
+            "endpoints": endpoints,
+            "unresolved": unresolved,
+            "truncated": bounded_truncated,
+            "total_nodes": total_nodes,
+            "total_edges": total_edges,
+            "languages": lang_counts,
+            "dependency_types": dep_counts,
+        }
+
+    def get_api_consumers(
+        self,
+        project_id: str,
+        human_id: str,
+        *,
+        method: str | None = None,
+        path: str | None = None,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        with self.repository.read() as connection:
+            self._require_project_member(connection, project_id, human_id)
+            row = self._latest_run(connection, project_id)
+        if row is None:
+            return {"snapshot_id": None, "endpoints": [], "total_endpoints": 0, "truncated": False}
+
+        graph = json.loads(row["graph_json"])
+        node_by_id = {node["id"]: node for node in graph.get("nodes", [])}
+        want_method = method.strip().upper() if method else None
+        want_path = path.strip() if path else None
+        want_lang = language.strip().lower() if language else None
+
+        endpoint_nodes = [
+            node
+            for node in graph.get("nodes", [])
+            if node.get("kind") == "endpoint"
+        ]
+        entries: list[dict[str, Any]] = []
+        all_paths: set[str] = set()
+
+        for ep in endpoint_nodes:
+            ep_method = str(ep.get("method") or "ANY").upper()
+            ep_path = str(ep.get("path") or ep.get("endpoint_id") or "")
+            if want_method and ep_method != want_method:
+                continue
+            if want_path and want_path not in ep_path:
+                continue
+
+            consumers: list[dict[str, Any]] = []
+            providers: list[dict[str, Any]] = []
+            for edge in graph.get("edges", []):
+                if edge.get("target") == ep["id"] and edge.get("type") == "consumes_endpoint":
+                    src_node = node_by_id.get(edge.get("source"), {})
+                    src_lang = src_node.get("language")
+                    if want_lang and str(src_lang or "").lower() != want_lang:
+                        continue
+                    src_path = src_node.get("path") or str(edge.get("source", "")).removeprefix("file:")
+                    all_paths.add(src_path)
+                    consumers.append(
+                        {
+                            "path": src_path,
+                            "language": src_lang,
+                            "symbol": edge.get("symbol"),
+                            "confidence": edge.get("confidence", 0.8),
+                            "analysis_source": edge.get("analysis_source"),
+                            "evidence": edge.get("evidence", {}),
+                        }
+                    )
+                elif edge.get("source") == ep["id"] and edge.get("type") == "implements_endpoint":
+                    tgt_node = node_by_id.get(edge.get("target"), {})
+                    tgt_path = tgt_node.get("path") or str(edge.get("target", "")).removeprefix("file:")
+                    all_paths.add(tgt_path)
+                    providers.append(
+                        {
+                            "path": tgt_path,
+                            "language": tgt_node.get("language"),
+                            "symbol": edge.get("symbol"),
+                        }
+                    )
+
+            if want_lang and not consumers:
+                continue
+
+            impact = blast_radius(graph, [ep["id"]], depth=4)
+            affected_tests = list(impact.get("affected_tests", []))
+            for test_item in affected_tests:
+                if test_item.get("path"):
+                    all_paths.add(test_item["path"])
+
+            entries.append(
+                {
+                    "endpoint_id": ep.get("endpoint_id") or ep["id"].removeprefix("endpoint:"),
+                    "node_id": ep["id"],
+                    "method": ep_method,
+                    "path": ep_path,
+                    "providers": providers,
+                    "consumers": consumers,
+                    "affected_tests": affected_tests,
+                }
+            )
+
+        owners = self._active_claim_owners_for_paths(project_id, all_paths) if all_paths else []
+        owners_by_path: dict[str, list[dict[str, Any]]] = {}
+        for owner in owners:
+            for claimed_path in owner.get("affected_paths", []):
+                owners_by_path.setdefault(claimed_path, []).append(owner)
+
+        for entry in entries:
+            entry_owners: list[dict[str, Any]] = []
+            seen_claim_ids: set[str] = set()
+            for item in entry["consumers"] + entry["providers"] + entry["affected_tests"]:
+                for owner in owners_by_path.get(item.get("path", ""), []):
+                    if owner["claim_id"] not in seen_claim_ids:
+                        seen_claim_ids.add(owner["claim_id"])
+                        entry_owners.append(owner)
+            entry["active_claims"] = entry_owners
+
+        entries.sort(key=lambda item: (item["path"], item["method"]))
+        total_endpoints = len(entries)
+        truncated = total_endpoints > 200
+        return {
+            "snapshot_id": row["id"],
+            "endpoints": entries[:200],
+            "total_endpoints": total_endpoints,
+            "truncated": truncated,
+        }
+
+    def get_contract_compatibility(self, project_id: str, human_id: str) -> dict[str, Any]:
+        with self.repository.read() as connection:
+            self._require_project_member(connection, project_id, human_id)
+            row = self._latest_run(connection, project_id)
+        if row is None:
+            return {
+                "snapshot_id": None,
+                "created_at": None,
+                "summary": {
+                    "total_changes": 0,
+                    "breaking_count": 0,
+                    "non_breaking_count": 0,
+                    "affected_consumer_count": 0,
+                    "affected_claim_count": 0,
+                },
+                "changes": [],
+                "affected_claims": [],
+            }
+
+        graph = json.loads(row["graph_json"])
+        raw_changes = json.loads(row["changes_json"])
+        enriched_changes: list[dict[str, Any]] = []
+        affected_paths: set[str] = set()
+        consumer_paths: set[str] = set()
+
+        for change in raw_changes[:200]:
+            target_path = change.get("source_file") or change.get("source_path") or change.get("path")
+            endpoint_id = change.get("endpoint_id") or change.get("endpoint")
+            seeds = []
+            if endpoint_id:
+                seeds.append(f"endpoint:{endpoint_id}")
+            if target_path and not str(target_path).startswith("/") and not str(target_path).startswith("endpoint:"):
+                seeds.append(target_path)
+            impact = blast_radius(graph, seeds, depth=5) if seeds else {}
+            consumers = list(impact.get("api_consumers", []))
+            tests = list(impact.get("affected_tests", []))
+            for ep_item in consumers:
+                for sub_consumer in ep_item.get("consumers", []):
+                    c_path = sub_consumer.get("path") if isinstance(sub_consumer, dict) else None
+                    if c_path and not str(c_path).startswith("/"):
+                        consumer_paths.add(c_path)
+                        affected_paths.add(c_path)
+            for af_item in impact.get("affected_files", []):
+                af_path = af_item.get("path")
+                if af_path and not str(af_path).startswith("/"):
+                    affected_paths.add(af_path)
+                    if af_item.get("dependency_type") == "consumes_endpoint":
+                        consumer_paths.add(af_path)
+            for item in tests:
+                if item.get("path") and not str(item["path"]).startswith("/"):
+                    affected_paths.add(item["path"])
+            if target_path and not str(target_path).startswith("/") and not str(target_path).startswith("endpoint:"):
+                affected_paths.add(target_path)
+
+            breaking = bool(
+                change.get("breaking")
+                or change.get("change")
+                in {
+                    "removed",
+                    "endpoint_removed",
+                    "method_changed",
+                    "response_field_type_changed",
+                    "response_field_removed",
+                    "request_field_required_added",
+                    "request_field_type_changed",
+                    "auth_changed",
+                    "signature_changed",
+                    "base_changed",
+                }
+            )
+            enriched_changes.append(
+                {
+                    **change,
+                    "breaking": breaking,
+                    "api_consumers": consumers,
+                    "affected_tests": tests,
+                    "affected_files": list(impact.get("affected_files", [])),
+                }
+            )
+
+        affected_claims = (
+            self._active_claim_owners_for_paths(project_id, affected_paths)
+            if affected_paths
+            else []
+        )
+        breaking_count = sum(1 for item in enriched_changes if item["breaking"])
+        return {
+            "snapshot_id": row["id"],
+            "created_at": row["created_at"],
+            "summary": {
+                "total_changes": len(enriched_changes),
+                "breaking_count": breaking_count,
+                "non_breaking_count": len(enriched_changes) - breaking_count,
+                "affected_consumer_count": len(consumer_paths),
+                "affected_claim_count": len(affected_claims),
+            },
+            "changes": enriched_changes,
+            "affected_claims": affected_claims,
+        }
 
     def get_file_dependencies(
         self,
@@ -579,6 +891,13 @@ class AnalysisService:
     ) -> list[dict[str, Any]]:
         if not paths:
             return []
+        repo_paths = [
+            path
+            for path in paths
+            if path and not path.startswith("/") and not path.startswith("endpoint:")
+        ]
+        if not repo_paths:
+            return []
         rows = connection.execute(
             """SELECT DISTINCT a.id AS agent_id, h.name AS human, a.tool, a.label,
                       c.id AS claim_id, cp.path AS claim_path
@@ -591,7 +910,13 @@ class AnalysisService:
         ).fetchall()
         matches = []
         for row in rows:
-            overlapping = [path for path in paths if paths_overlap(path, row["claim_path"])]
+            overlapping = []
+            for path in repo_paths:
+                try:
+                    if paths_overlap(path, row["claim_path"]):
+                        overlapping.append(path)
+                except ValueError:
+                    continue
             if overlapping:
                 matches.append(
                     {

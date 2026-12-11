@@ -1,3 +1,5 @@
+import json
+
 from fastapi.testclient import TestClient
 
 from server.main import create_app
@@ -527,3 +529,173 @@ def test_recorded_cli_verification_contributes_to_reliability(tmp_path):
             "violation_count": 1,
         },
     ).status_code == 422
+
+
+def test_phase10_cross_language_endpoints_and_project_isolation(tmp_path, monkeypatch):
+    app = create_app(str(tmp_path / "phase10_api.db"))
+    service = app.state.service
+    admin, admin_token = service.create_human("Admin", is_admin=True)
+    outsider, outsider_token = service.create_human("Outsider")
+    project = service.create_project(ProjectCreate(name="phase10-api"), admin["id"])
+
+    repos_root = tmp_path / "repos"
+    checkout = repos_root / project.id
+    (checkout / "backend").mkdir(parents=True)
+    (checkout / "frontend" / "src").mkdir(parents=True)
+    (checkout / "backend" / "routes.py").write_text(
+        "from fastapi import APIRouter\nrouter = APIRouter()\n\n@router.get('/api/items')\ndef list_items():\n    return []\n",
+        encoding="utf-8",
+    )
+    (checkout / "frontend" / "src" / "client.js").write_text(
+        "export async function fetchItems() { const res = await fetch('/api/items'); return res.json(); }\n",
+        encoding="utf-8",
+    )
+    (checkout / "frontend" / "src" / "App.tsx").write_text(
+        "import { fetchItems } from './client';\nexport function App() { void fetchItems(); return <div />; }\n",
+        encoding="utf-8",
+    )
+    (checkout / "openapi.json").write_text(
+        json.dumps(
+            {
+                "openapi": "3.1.0",
+                "paths": {
+                    "/api/items": {
+                        "get": {
+                            "responses": {
+                                "200": {
+                                    "content": {
+                                        "application/json": {
+                                            "schema": {
+                                                "type": "object",
+                                                "properties": {"priority": {"type": "string"}},
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENTVCS_REPOSITORIES_ROOT", str(repos_root))
+
+    client = TestClient(app)
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    outsider_headers = {"Authorization": f"Bearer {outsider_token}"}
+
+    agent_fe = client.post(
+        "/agents/session",
+        headers=admin_headers,
+        json={"project_id": project.id, "tool": "codex", "label": "fe"},
+    ).json()
+    claim_fe = client.post(
+        "/claims",
+        headers=admin_headers,
+        json={
+            "project_id": project.id,
+            "agent_id": agent_fe["id"],
+            "paths": ["frontend/src/client.js"],
+            "mode": "exclusive",
+            "intent": "Own frontend client",
+        },
+    ).json()
+    assert claim_fe["status"] == "granted"
+
+    run1 = client.post("/analysis", headers=admin_headers, json={"project_id": project.id})
+    assert run1.status_code == 200
+
+    # Break response contract for priority (string -> object) and re-analyze.
+    (checkout / "openapi.json").write_text(
+        json.dumps(
+            {
+                "openapi": "3.1.0",
+                "paths": {
+                    "/api/items": {
+                        "get": {
+                            "responses": {
+                                "200": {
+                                    "content": {
+                                        "application/json": {
+                                            "schema": {
+                                                "type": "object",
+                                                "properties": {"priority": {"type": "object"}},
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    run2 = client.post("/analysis", headers=admin_headers, json={"project_id": project.id})
+    assert run2.status_code == 200
+
+    graph_js = client.get(
+        "/analysis/graph",
+        headers=admin_headers,
+        params={"project_id": project.id, "language": "javascript", "limit": 10, "offset": 0},
+    )
+    assert graph_js.status_code == 200
+    assert graph_js.json()["languages"]["javascript"] >= 1
+    assert any(n["path"] == "frontend/src/client.js" for n in graph_js.json()["nodes"])
+
+    summary_graph = client.get(
+        "/analysis/graph",
+        headers=admin_headers,
+        params={"project_id": project.id, "summary_only": True},
+    )
+    assert summary_graph.status_code == 200
+    assert summary_graph.json()["nodes"] == []
+    assert summary_graph.json()["total_nodes"] >= 3
+
+    consumers = client.get(
+        "/analysis/api-consumers",
+        headers=admin_headers,
+        params={"project_id": project.id, "method": "GET", "path": "/api/items"},
+    )
+    assert consumers.status_code == 200
+    ep = consumers.json()["endpoints"][0]
+    assert ep["endpoint_id"] == "GET /api/items"
+    assert any(c["path"] == "frontend/src/client.js" for c in ep["consumers"])
+
+    compat = client.get(
+        "/analysis/contract-compatibility",
+        headers=admin_headers,
+        params={"project_id": project.id},
+    )
+    assert compat.status_code == 200
+    assert compat.json()["summary"]["breaking_count"] >= 1
+    assert compat.json()["summary"]["affected_consumer_count"] >= 1
+
+    pre_ctx = client.post(
+        "/intelligence/pre-claim-context",
+        headers=admin_headers,
+        json={"project_id": project.id, "paths": ["frontend/src/client.js"]},
+    )
+    assert pre_ctx.status_code == 200
+    assert pre_ctx.json()["safe_to_claim"] is False
+    assert pre_ctx.json()["hard_conflicts"]
+
+    # Cross-project outsider isolation on all new endpoints.
+    assert client.get(
+        "/analysis/api-consumers",
+        headers=outsider_headers,
+        params={"project_id": project.id},
+    ).status_code == 403
+    assert client.get(
+        "/analysis/contract-compatibility",
+        headers=outsider_headers,
+        params={"project_id": project.id},
+    ).status_code == 403
+    assert client.post(
+        "/intelligence/pre-claim-context",
+        headers=outsider_headers,
+        json={"project_id": project.id, "paths": ["frontend/src/client.js"]},
+    ).status_code == 403

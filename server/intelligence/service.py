@@ -966,7 +966,12 @@ class IntelligenceService:
                     c["agent_id"]
                     for c in claims
                     if c["agent_id"] != crow["agent_id"]
-                    and any(paths_overlap(c["path"], p) for p in affected)
+                    and any(
+                        not str(p).startswith("/")
+                        and not str(p).startswith("endpoint:")
+                        and paths_overlap(c["path"], p)
+                        for p in affected
+                    )
                 }
             )
             if impacted_owners or any(c["claim_id"] == crow["claim_id"] for c in claims):

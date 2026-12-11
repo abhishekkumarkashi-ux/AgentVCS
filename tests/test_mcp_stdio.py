@@ -251,10 +251,19 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                         "replay_events",
                         "get_situational_brief",
                         "get_coordination_risks",
+                        "get_analysis_graph",
+                        "get_api_consumers",
+                        "get_contract_compatibility",
+                        "get_pre_claim_context",
                     }
                     claim_tool = next(tool for tool in tools.tools if tool.name == "claim")
                     assert "agent_id" not in claim_tool.inputSchema["properties"]
                     assert "project_id" not in claim_tool.inputSchema["properties"]
+                    pre_claim_tool = next(
+                        tool for tool in tools.tools if tool.name == "get_pre_claim_context"
+                    )
+                    assert "agent_id" not in pre_claim_tool.inputSchema["properties"]
+                    assert "project_id" not in pre_claim_tool.inputSchema["properties"]
 
                     ledger_a = await _call(agent_a, "get_ledger")
                     ledger_b = await _call(agent_b, "get_ledger")
@@ -381,6 +390,31 @@ def test_mcp_two_agent_stdio_scenario_tools_auth_lease_and_shared_database(tmp_p
                         dependency["target_path"] == "src/auth.py"
                         for dependency in dependencies["result"]["dependencies"]
                     )
+
+                    bounded_graph = await _call(
+                        agent_b,
+                        "get_analysis_graph",
+                        {"language": "python", "limit": 10, "offset": 0},
+                    )
+                    assert bounded_graph["ok"]
+                    assert bounded_graph["result"]["languages"].get("python", 0) >= 1
+
+                    api_consumers = await _call(agent_b, "get_api_consumers")
+                    assert api_consumers["ok"]
+                    assert "endpoints" in api_consumers["result"]
+
+                    compat = await _call(agent_b, "get_contract_compatibility")
+                    assert compat["ok"]
+                    assert "summary" in compat["result"]
+
+                    pre_ctx = await _call(
+                        agent_b,
+                        "get_pre_claim_context",
+                        {"paths": ["src/auth.py"]},
+                    )
+                    assert pre_ctx["ok"]
+                    assert pre_ctx["result"]["safe_to_claim"] is False
+                    assert pre_ctx["result"]["hard_conflicts"]
 
                     contract = await _call(
                         agent_a,

@@ -750,6 +750,18 @@ def blast_radius(
                 }
                 next_chain = [*chain, source_id]
             else:
+                if edge.get("type") == "consumes_endpoint" and target_id.startswith("endpoint:"):
+                    target_node_ep = node_by_id.get(target_id, {})
+                    ep_label = target_node_ep.get("endpoint_id") or target_id.removeprefix("endpoint:")
+                    api_consumers_touched.setdefault(
+                        target_id,
+                        {
+                            "endpoint_id": ep_label,
+                            "method": target_node_ep.get("method"),
+                            "path": target_node_ep.get("path"),
+                            "consumers": target_node_ep.get("consumers", []),
+                        },
+                    )
                 source_path = source_id.removeprefix("file:")
                 source_lang = source_node.get("language") or ("python" if source_path.endswith(".py") else "unknown")
                 is_test = bool(source_node.get("is_test", is_test_path(source_path)))
