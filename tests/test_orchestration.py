@@ -372,3 +372,255 @@ def test_stalled_recovery_approvals_binding_and_validation_security(tmp_path: Pa
     )
     assert blocked["passed"] is False
     assert blocked["runs"][0]["status"] == "blocked"
+
+
+def _sqlite_assign_worker(db_path: str, task_id: str, agent_id: str, human_id: str, barrier, queue) -> None:
+    repo = SQLiteRepository(db_path)
+    try:
+        orch = OrchestrationService(repo)
+        barrier.wait(timeout=15)
+        try:
+            task = orch.assign_task(task_id, TaskAssignRequest(agent_id=agent_id, mode=AssignmentMode.MANUAL), human_id)
+            queue.put((agent_id, "assigned", task["assigned_agent_id"]))
+        except ConflictError:
+            queue.put((agent_id, "conflict", None))
+    finally:
+        repo.close()
+
+
+def test_orchestration_sqlite_multiprocess_assignment_race(tmp_path: Path) -> None:
+    import multiprocessing
+
+    db_path = str(tmp_path / "mp_assign.db")
+    repo = SQLiteRepository(db_path)
+    try:
+        core = CoreService(repo)
+        orch = OrchestrationService(repo, core_service=core)
+        admin, _, proj = core.initialize("mp-orch", "Admin")
+        agents = [
+            core.register_agent(AgentCreate(project_id=proj.id, tool="codex", label=f"w{i}"), admin["id"])
+            for i in range(6)
+        ]
+        plan = orch.create_execution_plan(
+            ExecutionPlanCreate(
+                project_id=proj.id,
+                goal="Single hot task",
+                tasks=[TaskDraftSpec(key="hot", title="Hot Task", description="Contested single task")],
+                request_approval=True,
+            ),
+            admin["id"],
+        )
+        orch.decide_approval(plan["pending_approval_id"], ApprovalDecisionRequest(approved=True), admin["id"])
+        orch.activate_execution_plan(plan["id"], admin["id"])
+        task_id = plan["tasks"][0]["id"]
+    finally:
+        repo.close()
+
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(len(agents))
+    queue = ctx.Queue()
+    procs = [
+        ctx.Process(target=_sqlite_assign_worker, args=(db_path, task_id, a.id, admin["id"], barrier, queue))
+        for a in agents
+    ]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(timeout=30)
+        assert p.exitcode == 0
+
+    outcomes = [queue.get(timeout=5) for _ in agents]
+    assigned = [o for o in outcomes if o[1] == "assigned"]
+    conflicts = [o for o in outcomes if o[1] == "conflict"]
+    assert len(assigned) == 1
+    assert len(conflicts) == len(agents) - 1
+
+
+def test_orchestration_security_isolation_impersonation_and_bounds(tmp_path: Path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from server.main import create_app
+    from server.orchestration.validation import run_allowlisted_validation
+
+    db_path = str(tmp_path / "sec_orch.db")
+    app = create_app(db_path)
+    core: CoreService = app.state.service
+    orch: OrchestrationService = app.state.orchestration_service
+    admin, admin_token, proj = core.initialize("sec-proj", "Sec Admin")
+    ma, token_a = core.create_human("Member A", created_by=admin["id"])
+    mb, token_b = core.create_human("Member B", created_by=admin["id"])
+    outsider, token_out = core.create_human("Outsider", created_by=admin["id"])
+    core.add_project_member(proj.id, ma["id"], admin["id"])
+    core.add_project_member(proj.id, mb["id"], admin["id"])
+    agent_a = core.register_agent(AgentCreate(project_id=proj.id, tool="codex", label="a"), ma["id"])
+    agent_b = core.register_agent(AgentCreate(project_id=proj.id, tool="codex", label="b"), mb["id"])
+
+    client = TestClient(app)
+    h_admin = {"Authorization": f"Bearer {admin_token}"}
+    h_a = {"Authorization": f"Bearer {token_a}"}
+    h_out = {"Authorization": f"Bearer {token_out}"}
+
+    # Oversized task list rejected (>50 tasks)
+    oversized = [{"key": f"t{i}", "title": f"Task {i}", "description": "x"} for i in range(51)]
+    assert (
+        client.post(
+            "/orchestration/plans",
+            headers=h_admin,
+            json={"project_id": proj.id, "goal": "Too many", "tasks": oversized},
+        ).status_code
+        == 422
+    )
+
+    plan_resp = client.post(
+        "/orchestration/plans",
+        headers=h_a,
+        json={
+            "project_id": proj.id,
+            "goal": "Implement backend routes and tests",
+            "tasks": [
+                {"key": "t1", "title": "Task 1", "description": "Backend"},
+                {"key": "t2", "title": "Task 2", "description": "Tests"},
+            ],
+            "request_approval": True,
+        },
+    )
+    assert plan_resp.status_code == 201
+    plan = plan_resp.json()
+    approval_id = plan["pending_approval_id"]
+    t1, t2 = plan["tasks"][0]["id"], plan["tasks"][1]["id"]
+
+    # Unauthenticated and outsider cross-project isolation
+    assert client.get(f"/orchestration/plans?project_id={proj.id}").status_code == 401
+    assert client.get(f"/orchestration/plans?project_id={proj.id}", headers=h_out).status_code == 403
+    assert client.get(f"/orchestration/tasks/{t1}", headers=h_out).status_code == 403
+    assert client.get(f"/orchestration/risks?project_id={proj.id}", headers=h_out).status_code == 403
+
+    # Non-admin member cannot approve or activate plan
+    assert (
+        client.post(
+            f"/orchestration/approvals/{approval_id}/decide",
+            headers=h_a,
+            json={"approved": True, "note": "Self approve"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/orchestration/plans/{plan['id']}/activate",
+            headers=h_a,
+            params={"approval_id": approval_id},
+        ).status_code
+        == 403
+    )
+
+    # Admin approves and activates, then pauses/resumes
+    assert (
+        client.post(
+            f"/orchestration/approvals/{approval_id}/decide",
+            headers=h_admin,
+            json={"approved": True, "note": "Approved"},
+        ).status_code
+        == 200
+    )
+    assert client.post(f"/orchestration/plans/{plan['id']}/activate", headers=h_admin).status_code == 200
+    assert client.post(f"/orchestration/plans/{plan['id']}/pause", headers=h_admin).status_code == 200
+    assert (
+        client.post(
+            f"/orchestration/tasks/{t1}/assign",
+            headers=h_admin,
+            json={"agent_id": agent_a.id},
+        ).status_code
+        == 409
+    )
+    assert client.post(f"/orchestration/plans/{plan['id']}/resume", headers=h_admin).status_code == 200
+
+    # Workload cap enforcement (max_concurrent_tasks=1)
+    assert (
+        client.put(
+            f"/orchestration/agents/{agent_a.id}/capabilities",
+            headers=h_a,
+            json={"project_id": proj.id, "declared_skills": ["python_backend"], "max_concurrent_tasks": 1},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/orchestration/tasks/{t1}/assign",
+            headers=h_admin,
+            json={"agent_id": agent_a.id},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/orchestration/tasks/{t2}/assign",
+            headers=h_admin,
+            json={"agent_id": agent_a.id},
+        ).status_code
+        == 409
+    )
+
+    # Agent impersonation blocked: member A cannot report progress or submit review as agent_b
+    assert (
+        client.post(
+            f"/orchestration/tasks/{t1}/progress",
+            headers=h_a,
+            json={"agent_id": agent_b.id, "event_kind": "progress_update", "summary": "Spoofed"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/orchestration/tasks/{t1}/submit-review",
+            headers=h_a,
+            json={"agent_id": agent_b.id, "summary": "Spoofed review"},
+        ).status_code
+        == 403
+    )
+
+    # Secret stripping & output redaction inside allowlisted validation sandbox
+    monkeypatch.setenv("AGENTVCS_TOKEN", "avcs_super_secret_token_value")
+    env_check = run_allowlisted_validation(
+        "probe_env",
+        tmp_path,
+        profiles={
+            "probe_env": {
+                "argv": [
+                    sys.executable,
+                    "-c",
+                    "import os; print('ENV=' + os.environ.get('AGENTVCS_TOKEN', 'MISSING')); print('Bearer abcdef12345')",
+                ],
+                "subdir": ".",
+                "timeout_seconds": 15,
+            }
+        },
+    )
+    assert env_check["status"] == "passed"
+    assert "ENV=MISSING" in env_check["output_excerpt"]
+    assert "avcs_super_secret_token_value" not in env_check["output_excerpt"]
+    assert "abcdef12345" not in env_check["output_excerpt"]
+    assert "[REDACTED]" in env_check["output_excerpt"]
+
+    # Approval expiry check using short-lived approval + manual clock advance on service
+    expiring = orch.create_approval_request(
+        ApprovalCreateRequest(
+            project_id=proj.id,
+            action_type="task.reassign",
+            resource_id=t1,
+            parameters={"task_id": t1, "target_agent_id": agent_b.id},
+            expires_in_seconds=60,
+        ),
+        admin["id"],
+    )
+    orch.decide_approval(expiring["id"], ApprovalDecisionRequest(approved=True), admin["id"])
+    with orch.repository.transaction(immediate=True) as conn:
+        conn.execute(
+            "UPDATE approval_requests SET expires_at = ? WHERE id = ?",
+            ((datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat(), expiring["id"]),
+        )
+    with pytest.raises(ConflictError, match="expired"):
+        orch.assign_task(
+            t1,
+            TaskAssignRequest(agent_id=agent_b.id, approval_id=expiring["id"]),
+            admin["id"],
+        )
+

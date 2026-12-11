@@ -878,10 +878,11 @@ class OrchestrationService:
 
             previous_agent = task_row["assigned_agent_id"]
             is_reassignment = previous_agent is not None and previous_agent != request.agent_id
-            if is_reassignment and task_row["risk_level"] in {"high", "critical"}:
+            if is_reassignment:
                 if not request.approval_id:
                     raise ConflictError(
-                        "high/critical task reassignment requires an approved approval_id bound to action_type='task.reassign'"
+                        f"task {task_id!r} is already assigned to agent {previous_agent!r}; "
+                        "explicit task.reassign approval or release_to_ready recovery is required"
                     )
                 self._consume_approval_in_tx(
                     conn,
@@ -938,12 +939,20 @@ class OrchestrationService:
                         now_text,
                     ),
                 )
-                updated = conn.execute(
-                    """UPDATE orchestration_tasks
-                       SET status = 'assigned', assigned_agent_id = ?, lease_expires_at = ?, updated_at = ?
-                       WHERE id = ? AND status IN ('ready', 'assigned')""",
-                    (request.agent_id, lease_expires, now_text, task_id),
-                )
+                if is_reassignment:
+                    updated = conn.execute(
+                        """UPDATE orchestration_tasks
+                           SET status = 'assigned', assigned_agent_id = ?, lease_expires_at = ?, updated_at = ?
+                           WHERE id = ? AND status = 'assigned' AND assigned_agent_id = ?""",
+                        (request.agent_id, lease_expires, now_text, task_id, previous_agent),
+                    )
+                else:
+                    updated = conn.execute(
+                        """UPDATE orchestration_tasks
+                           SET status = 'assigned', assigned_agent_id = ?, lease_expires_at = ?, updated_at = ?
+                           WHERE id = ? AND status = 'ready' AND assigned_agent_id IS NULL""",
+                        (request.agent_id, lease_expires, now_text, task_id),
+                    )
                 if updated.rowcount != 1:
                     raise ConflictError(f"task {task_id!r} could not be atomically assigned due to concurrent update")
                 self._record_event(

@@ -273,3 +273,119 @@ def test_postgres_live_core_api_and_multiprocess_claims() -> None:
         assert authed is not None and authed["id"] == admin["id"]
     finally:
         pg_repo.close()
+
+
+def _postgres_assign_worker(dsn: str, task_id: str, agent_id: str, human_id: str, barrier, queue) -> None:
+    from server.orchestration.schemas import AssignmentMode, TaskAssignRequest
+    from server.orchestration.service import OrchestrationService
+    from server.services.core import ConflictError
+
+    repo = create_repository(dsn)
+    try:
+        orch = OrchestrationService(repo)
+        barrier.wait(timeout=20)
+        try:
+            task = orch.assign_task(task_id, TaskAssignRequest(agent_id=agent_id, mode=AssignmentMode.MANUAL), human_id)
+            queue.put((agent_id, "assigned", task["assigned_agent_id"]))
+        except ConflictError:
+            queue.put((agent_id, "conflict", None))
+    finally:
+        repo.close()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("AGENTVCS_TEST_POSTGRES_URL"),
+    reason="Set AGENTVCS_TEST_POSTGRES_URL to run live PostgreSQL integration tests",
+)
+def test_orchestration_postgres_live_and_multiprocess_assignment(tmp_path: Path) -> None:
+    from server.orchestration.schemas import (
+        ApprovalDecisionRequest,
+        ExecutionPlanCreate,
+        TaskDraftSpec,
+        TaskProgressCreate,
+        TaskReviewDecisionRequest,
+        TaskReviewSubmitRequest,
+        TaskStatus,
+    )
+    from server.orchestration.service import OrchestrationService
+
+    dsn = os.environ["AGENTVCS_TEST_POSTGRES_URL"]
+    repo = create_repository(dsn)
+    assert isinstance(repo, PostgresRepository)
+    try:
+        with repo.transaction(immediate=True) as conn:
+            conn.execute("TRUNCATE TABLE projects, humans, auth_audit_events RESTART IDENTITY CASCADE")
+        core = CoreService(repo)
+        orch = OrchestrationService(repo, core_service=core)
+        admin, _, project = core.initialize("pg-orch", "PG Admin")
+        agents = [
+            core.register_agent(AgentCreate(project_id=project.id, tool="codex", label=f"pgo{i}"), admin["id"])
+            for i in range(6)
+        ]
+        with repo.read() as conn:
+            versions = [
+                row["version"]
+                for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
+            ]
+        assert "008_phase11_orchestration" in versions
+
+        plan = orch.create_execution_plan(
+            ExecutionPlanCreate(
+                project_id=project.id,
+                goal="Postgres concurrent assignment race",
+                tasks=[TaskDraftSpec(key="pg_task", title="PG Hot Task", description="Shared work")],
+                request_approval=True,
+            ),
+            admin["id"],
+        )
+        orch.decide_approval(plan["pending_approval_id"], ApprovalDecisionRequest(approved=True), admin["id"])
+        orch.activate_execution_plan(plan["id"], admin["id"])
+        task_id = plan["tasks"][0]["id"]
+    finally:
+        repo.close()
+
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(len(agents))
+    queue = ctx.Queue()
+    procs = [
+        ctx.Process(target=_postgres_assign_worker, args=(dsn, task_id, a.id, admin["id"], barrier, queue))
+        for a in agents
+    ]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(timeout=30)
+        assert p.exitcode == 0
+
+    outcomes = [queue.get(timeout=5) for _ in agents]
+    assigned = [o for o in outcomes if o[1] == "assigned"]
+    conflicts = [o for o in outcomes if o[1] == "conflict"]
+    assert len(assigned) == 1
+    assert len(conflicts) == len(agents) - 1
+
+    winner_id = assigned[0][0]
+    pg_repo = create_repository(dsn)
+    try:
+        pg_orch = OrchestrationService(pg_repo)
+        pg_orch.report_task_progress(
+            task_id,
+            TaskProgressCreate(agent_id=winner_id, event_kind="started", summary="PG winner running"),
+            admin["id"],
+        )
+        (tmp_path / "ok.py").write_text("x = 1\n", encoding="utf-8")
+        submitted = pg_orch.submit_task_for_review(
+            task_id,
+            TaskReviewSubmitRequest(agent_id=winner_id, summary="Done on PG", validation_commands=["compileall"]),
+            admin["id"],
+            checkout_root=tmp_path,
+        )
+        assert submitted["status"] == TaskStatus.REVIEW.value
+        completed = pg_orch.decide_task_review(
+            task_id,
+            TaskReviewDecisionRequest(approved=True, note="Looks good on PG"),
+            admin["id"],
+        )
+        assert completed["status"] == TaskStatus.COMPLETED.value
+    finally:
+        pg_repo.close()
+
