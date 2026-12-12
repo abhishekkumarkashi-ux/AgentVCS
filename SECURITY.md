@@ -41,7 +41,7 @@
 | `P8-S03` | Low | `server/storage/backup.py` on Windows | `os.chmod(..., 0o600)` does not restrict Windows NTFS ACLs the way `icacls` does. | Store backups in an operator-restricted directory on Windows; use `0o600` on POSIX. | **Documented** | Manual verification + `BACKUP_RESTORE.md` |
 | `P8-S04` | Info/Op | `server/main.py` CORS & TLS | No `CORSMiddleware` is installed (same-origin browser default). No built-in TLS termination or HTTP rate limiting. | Place TLS, reverse-proxy auth boundary, and rate limiting in front of non-loopback deployments. | **Documented** | `DEPLOYMENT.md` & `SECURITY.md` |
 
-- **Dependency Vulnerability Scan (Phase 8):** Ran `pip-audit` in an isolated virtual environment against the frozen `.venv312` runtime dependency list: **No known vulnerabilities found**.
+- **Phase 14 Security Review & Dependency Scan:** See [`docs/phase14/security-audit.md`](docs/phase14/security-audit.md) for `P14-S01` through `P14-S05` (PostgreSQL `/readyz` compatibility, fast-fail `5.0`s pool timeout + sanitized `503` handler, wheel packaging of `migrations_postgres/*.sql`, backup/restore symlink rejection, and ASGI `lifespan` repository close), plus `pip-audit` across frozen third-party runtime dependencies (**No known vulnerabilities found**).
 - **Documented Medium/Operational Limitations (Not Claimed Resolved In-App):**
   - No built-in TLS termination or rate-limiting middleware: deploy behind a reverse proxy with TLS (or Tailscale) and network access controls for non-loopback use.
   - Self-reported CLI verification results (`/intelligence/verification`) are authenticated to the agent owner, not independently re-verified server-side.

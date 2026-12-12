@@ -7,12 +7,12 @@ multiple coding agents. The ledger holds intent; Git holds source code.
 
 ## Status
 
-Phases 1–13 are implemented (current package version `0.1.0`):
+Phases 1–14 are implemented (current package version `0.1.0`):
 
 - **Phases 1–3:** Atomic claims/leases, protected paths, REST API, `avcs` CLI, ordered event log, authenticated MCP stdio server, Git ownership verification, pre-commit hooks, GitHub Actions enforcement, and signed webhooks.
 - **Phases 4–6:** Bounded Python AST analysis, incremental dependency graphs, contract impact notices, authenticated dashboard/SSE, read-only merge forecasting, reliability evidence, historical replay, situational briefs, sample project, scripted demo, and benchmark tools.
-- **Phase 7:** Multi-token administrative lifecycle (creation, rotation, revocation, audit log, and trusted local admin recovery), database consistency diagnostics (`avcs db info`), real Codex CLI MCP stdio verification, hardened CI/CD workflows, security headers/CSP, `/readyz` + `/metrics` + structured JSON logs + correlation IDs, online SQLite backup/restore (`avcs db backup`/`restore`), hardened Docker Compose deployment, and end-to-end acceptance tests.
-- **Phase 8:** Centralized SemVer (`server/version.py`), `avcs --version`, `avcs-mcp --version`, wheel/sdist build & clean-venv install validation, unified `avcs doctor`, realistic backend/frontend scripted multi-agent demonstration (`python -m demo.multi_agent_demo`), `pip-audit` dependency scan, and complete developer/client documentation.
+- **Phases 7–8:** Multi-token administrative lifecycle (creation, rotation, revocation, audit log, and trusted local admin recovery), database consistency diagnostics (`avcs db info`), real Codex CLI MCP stdio verification, hardened CI/CD workflows, security headers/CSP, `/readyz` + `/metrics` + structured JSON logs + correlation IDs, online SQLite backup/restore (`avcs db backup`/`restore`), hardened Docker Compose deployment, centralized SemVer (`server/version.py`), and unified `avcs doctor`.
+- **Phases 9–14:** Multi-language Tree-sitter static analysis (Python/JS/JSX/TS/TSX) + OpenAPI contract mapping, optional PostgreSQL backend (`agentvcs[postgres]`), autonomous orchestration engine + Orchestration Center dashboard, real 3-agent Codex CLI & Task Manager validation, team project membership CLI (`avcs project members`/`add-member`/`remove-member`), sanitized HTTP `503` DB outage/pool-timeout protection, PostgreSQL `/readyz` & `migrations_postgres/*.sql` wheel packaging, symlink-hardened backups, ASGI shutdown cleanup, and release verification documentation ([`docs/phase14/final-validation-report.md`](docs/phase14/final-validation-report.md)).
 
 See the documentation index:
 [Getting Started](docs/getting-started.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [SECURITY.md](SECURITY.md) · [BACKUP_RESTORE.md](BACKUP_RESTORE.md) · [MCP_SETUP.md](MCP_SETUP.md) · [Multi-Agent Demo](docs/multi-agent-demo.md) · [Release Process](docs/release-process.md) · [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASE_NOTES.md](RELEASE_NOTES.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
@@ -301,6 +301,12 @@ latency, concurrency, replay, and analysis measurements.
 - Reproducible end-to-end deployment acceptance suite (onboarding, 3 simultaneous MCP stdio agents, restart persistence, DB-unavailable `503` handling, security & recovery): `python -m demo.phase13_acceptance`
 - Live headless Chromium dashboard check: `node demo/phase12_dashboard_check.mjs`
 - Phase 12 & 13 validation reports and setup guides: [`docs/phase12/final-validation-report.md`](docs/phase12/final-validation-report.md), [`docs/phase13/results.md`](docs/phase13/results.md)
+
+### Phase 14 production release & open-source readiness
+
+- PostgreSQL `/readyz` readiness probing (`to_regclass('public.schema_migrations')`), configurable fast-fail `AGENTVCS_DB_POOL_TIMEOUT` (`5.0`s default), ASGI `lifespan` repository close on shutdown, and read-only PostgreSQL `avcs db info` / `avcs doctor` checks
+- `pyproject.toml` wheel package-data fix bundling `migrations_postgres/*.sql` alongside SQLite migrations, plus backup/restore symlink rejection (`server/storage/backup.py`)
+- Security, pool exhaustion, interrupted orchestration recovery, SQLite/Postgres benchmark results, and release runbooks under [`docs/phase14/`](docs/phase14/final-validation-report.md): [`architecture.md`](docs/phase14/architecture.md), [`security-audit.md`](docs/phase14/security-audit.md), [`reliability-results.md`](docs/phase14/reliability-results.md), [`deployment-guide.md`](docs/phase14/deployment-guide.md), [`release-process.md`](docs/phase14/release-process.md), [`performance-results.md`](docs/phase14/performance-results.md), and [`known-limitations.md`](docs/phase14/known-limitations.md)
 
 `docker compose up --build -d` runs a hardened non-root (`10001:10001`), read-only
 root container with `/readyz` health checks and a persistent `agentvcs-data` SQLite

@@ -32,11 +32,11 @@ Trigger `.github/workflows/release.yml` manually via GitHub Actions `workflow_di
 
 ## Pre-Release Checklist
 
-- [x] `server/version.py`, `pyproject.toml`, `avcs --version`, `avcs-mcp --version`, and `RELEASE_NOTES.md` match (`0.1.0`).
-- [x] Full root test suite and `demo/sample_project` tests pass on Windows and Linux Python 3.12.
+- [x] `server/version.py`, `pyproject.toml`, `avcs --version`, `avcs-mcp --version`, `CHANGELOG.md`, and `RELEASE_NOTES.md` match (`0.1.0`).
+- [x] `pyproject.toml` wheel `package-data` includes both SQLite `migrations/*.sql` and PostgreSQL `migrations_postgres/*.sql`.
+- [x] Full root test suite, PostgreSQL integration tests, `demo/sample_project`, and `demo/phase9_task_manager` tests/build pass on Windows and Linux Python 3.12.
 - [x] `python -m build` and `twine check dist/*` pass; clean wheel installation verified.
-- [x] `docker compose up --build -d`, `/readyz`, persistence across restart, and online backup verified.
-- [x] `pip-audit` reports zero known vulnerabilities in frozen dependencies.
-- [x] `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `README.md` are up to date.
+- [x] `docker build`, `/healthz`, `/readyz`, persistence across restart, and online backup verified.
+- [x] `pip check`, `SECURITY.md`, `CONTRIBUTING.md`, `README.md`, and `docs/phase14/` are up to date.
 - [ ] **Human approval gate:** Add a `LICENSE` file chosen by the repository owner before publishing publicly.
 - [ ] **Human approval gate:** Merge approved release branch to `main`, create annotated Git tag `v0.1.0`, and publish GitHub Release / PyPI package only after explicit maintainer approval.
