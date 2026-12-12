@@ -69,10 +69,10 @@ claude mcp list
 
 | Client Name | Configuration Method | Transport | Connection Verified | Tool Execution Verified | Limitations |
 |---|---|---|---|---|---|
-| **OpenAI Codex CLI (`0.176.0-alpha.10`)** | `~/.codex/config.toml` or `.codex/config.toml` (`env_vars`, `default_tools_approval_mode = "approve"`) | `stdio` | Yes (two isolated sessions) | Yes (`get_brief`, `claim`, `declare_interface_change`, `inbox`, `get_ledger`, `release`) | Non-interactive `codex exec` requires `approval_policy = "never"` + `default_tools_approval_mode = "approve"` |
-| **Claude Code (`2.1.341`)** | `.mcp.json` or `claude mcp add --transport stdio` | `stdio` | CLI registration (`claude mcp add/list/get`) verified | No (unauthenticated LLM in local env) | `claude auth status` was `loggedIn: false`; interactive workspace trust & live LLM tool calls unverified |
+| **OpenAI Codex CLI (`0.177.0-alpha.2.1`)** | `~/.codex/config.toml` or `.codex/config.toml` (`env_vars`, `default_tools_approval_mode = "approve"`) | `stdio` | Yes (three isolated agent sessions) | Yes (`get_brief`, `claim`, `declare_interface_change`, `inbox`, `get_ledger`, `release`, plus orchestration plan/task/review tools) | Non-interactive `codex exec` requires `approval_policy = "never"` + `default_tools_approval_mode = "approve"` |
+| **Claude Code (`2.1.345`)** | `.mcp.json` or `claude mcp add --transport stdio` | `stdio` | Template JSON verified | No (unauthenticated LLM in local env) | `claude auth status` reported `loggedIn: false`; interactive workspace trust & live LLM tool calls unverified |
 | **VS Code / GitHub Copilot** | `.mcp.json` (`mcpServers`), `$COPILOT_HOME/mcp-config.json`, or `.vscode/mcp.json` (`servers` + `${input:...}`) | `stdio` | Config templates validated | No (GUI chat session not run) | Interactive VS Code Copilot UI session requires manual GUI testing |
-| **Official Python MCP SDK (`mcp>=1,<2`)** | `StdioServerParameters` launching `python -m agentvcs_mcp.server` | `stdio` | Yes (automated suites) | Yes (all 18 tools verified) | Scripted SDK client, not an autonomous LLM |
+| **Official Python MCP SDK (`mcp>=1,<2`)** | `StdioServerParameters` launching `python -m agentvcs_mcp.server` | `stdio` | Yes (automated suites) | Yes (all 38 tools discoverable and tested) | Scripted SDK client, not an autonomous LLM |
 
 Dedicated client guides:
 - [OpenAI Codex CLI Integration](docs/codex-integration.md)

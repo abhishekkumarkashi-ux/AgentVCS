@@ -3,6 +3,7 @@
 import logging
 import os
 from pathlib import Path
+import sqlite3
 import time
 
 from fastapi import FastAPI, Request
@@ -119,19 +120,20 @@ def create_app(database: str | None = None) -> FastAPI:
     @application.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
         correlation_id = getattr(request.state, "correlation_id", None)
+        is_db_error = isinstance(exc, sqlite3.Error) or type(exc).__module__.startswith(("psycopg", "psycopg_pool"))
         log_structured(
             logger,
             logging.ERROR,
-            "http.exception",
+            "http.database_unavailable" if is_db_error else "http.exception",
             correlation_id=correlation_id,
             method=request.method,
             path=request.url.path,
             error_type=type(exc).__name__,
         )
-        content = {"detail": "Internal server error"}
+        content = {"detail": "Database temporarily unavailable" if is_db_error else "Internal server error"}
         if correlation_id:
             content["correlation_id"] = correlation_id
-        return JSONResponse(status_code=500, content=content)
+        return JSONResponse(status_code=503 if is_db_error else 500, content=content)
 
     application.include_router(router)
     application.include_router(orchestration_router)

@@ -147,6 +147,47 @@ def register_project(
     typer.echo(json.dumps(result, indent=2))
 
 
+@project_app.command("members")
+def list_project_members_cmd(
+    project_id: Annotated[str, typer.Option(help="Project ID to inspect")],
+) -> None:
+    """List humans granted membership in a project (administrator)."""
+    try:
+        with _client() as client:
+            result = client.request("GET", f"/projects/{project_id}/members")
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@project_app.command("add-member")
+def add_project_member_cmd(
+    project_id: Annotated[str, typer.Option(help="Target project ID")],
+    human_id: Annotated[str, typer.Option(help="Human ID to grant project access")],
+) -> None:
+    """Grant a human account access to a project (administrator)."""
+    try:
+        with _client() as client:
+            result = client.request("PUT", f"/projects/{project_id}/members/{human_id}")
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@project_app.command("remove-member")
+def remove_project_member_cmd(
+    project_id: Annotated[str, typer.Option(help="Target project ID")],
+    human_id: Annotated[str, typer.Option(help="Human ID whose access will be revoked")],
+) -> None:
+    """Revoke a human account's access to a project and mark active claims stale (administrator)."""
+    try:
+        with _client() as client:
+            client.request("DELETE", f"/projects/{project_id}/members/{human_id}")
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(f"Revoked membership for {human_id} in {project_id}")
+
+
 @agent_app.command("register")
 def register_agent(
     project_id: Annotated[str, typer.Option()],

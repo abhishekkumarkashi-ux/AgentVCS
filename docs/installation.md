@@ -80,12 +80,33 @@ Invoke-RestMethod http://127.0.0.1:8000/readyz
 # curl -fsS http://127.0.0.1:8000/healthz && curl -fsS http://127.0.0.1:8000/readyz
 ```
 
-### 5. Register a project and agent
+### 5. Register projects, human members, agents, and open the dashboard
+
+Create additional human accounts and grant them project membership directly from CLI (with your admin `AGENTVCS_TOKEN` active), then register dedicated agent sessions under each human's own token:
 
 ```powershell
+# Administrator commands (Windows PowerShell):
 avcs project register --name backend-service
+$h = avcs human create --name "Backend Agent Owner"
+# Copy printed Human ID and one-time Bearer token securely:
+avcs project add-member --project-id <project-id> --human-id <human-id>
+avcs project members --project-id <project-id>
+
+# In the Backend developer shell (using Backend Agent Owner's own token):
+$env:AGENTVCS_TOKEN = "<backend-human-token>"
 avcs agent register --project-id <project-id> --tool codex --label backend
+avcs doctor --strict
 ```
+
+```bash
+# Equivalent Linux / macOS commands:
+avcs project register --name backend-service
+avcs human create --name "Backend Agent Owner"
+avcs project add-member --project-id <project-id> --human-id <human-id>
+AGENTVCS_TOKEN="<backend-human-token>" avcs agent register --project-id <project-id> --tool codex --label backend
+```
+
+Open `http://127.0.0.1:8000/dashboard` in your browser and connect using the `Project ID` and bearer token (held in memory only).
 
 ---
 

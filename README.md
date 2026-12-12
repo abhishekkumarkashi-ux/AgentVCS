@@ -7,7 +7,7 @@ multiple coding agents. The ledger holds intent; Git holds source code.
 
 ## Status
 
-Phases 1–8 are implemented (release candidate `0.1.0`):
+Phases 1–13 are implemented (current package version `0.1.0`):
 
 - **Phases 1–3:** Atomic claims/leases, protected paths, REST API, `avcs` CLI, ordered event log, authenticated MCP stdio server, Git ownership verification, pre-commit hooks, GitHub Actions enforcement, and signed webhooks.
 - **Phases 4–6:** Bounded Python AST analysis, incremental dependency graphs, contract impact notices, authenticated dashboard/SSE, read-only merge forecasting, reliability evidence, historical replay, situational briefs, sample project, scripted demo, and benchmark tools.
@@ -293,6 +293,14 @@ latency, concurrency, replay, and analysis measurements.
 - Orchestration benchmark suite (2–32 agents): `python -m demo.phase11_benchmark`
 - Dashboard Orchestration Center (`#orchestration-center`) and 16 identity-bound MCP tools
 - Architecture, security, benchmark & verification docs: [`docs/phase11/results.md`](docs/phase11/results.md)
+
+### Phase 12–13 real-world deployment & validation
+
+- Clean-slate developer onboarding CLI: `avcs init`, `avcs human create`, `avcs project add-member`, `avcs project members`, `avcs agent register`, `avcs doctor --strict`
+- Live 3-agent Codex CLI (`0.177.0-alpha.2.1`) Task Manager validation: `python -m demo.phase12_codex_validation`
+- Reproducible end-to-end deployment acceptance suite (onboarding, 3 simultaneous MCP stdio agents, restart persistence, DB-unavailable `503` handling, security & recovery): `python -m demo.phase13_acceptance`
+- Live headless Chromium dashboard check: `node demo/phase12_dashboard_check.mjs`
+- Phase 12 & 13 validation reports and setup guides: [`docs/phase12/final-validation-report.md`](docs/phase12/final-validation-report.md), [`docs/phase13/results.md`](docs/phase13/results.md)
 
 `docker compose up --build -d` runs a hardened non-root (`10001:10001`), read-only
 root container with `/readyz` health checks and a persistent `agentvcs-data` SQLite
