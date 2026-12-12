@@ -1,11 +1,176 @@
-"""Runtime configuration loaded from environment variables."""
+"""Runtime configuration loaded and validated from environment variables."""
 
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
 import sqlite3
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+
+_VALID_ENVIRONMENTS = {"development", "testing", "production"}
+_VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+_WEAK_PASSWORDS = {
+    "",
+    "changeme",
+    "change-me",
+    "password",
+    "123456",
+    "admin",
+    "postgres",
+    "agentvcs",
+    "agentvcs_dev",
+    "agentvcs_ci_password",
+    "agentvcs_p13_test",
+    "agentvcs_p14_test",
+}
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    env: str
+    database_backend: str
+    database_target: str
+    sanitized_database: str | None
+    host: str
+    port: int
+    log_level: str
+    disable_docs: bool
+    max_sse_connections: int
+    rate_limit_per_minute: int
+    allowed_origins: tuple[str, ...]
+    http_timeout: float
+
+
+def _parse_bool_env(name: str) -> bool | None:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return None
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes"}:
+        return True
+    if normalized in {"0", "false", "no"}:
+        return False
+    raise ValueError(f"{name} must be a boolean ('true' or 'false')")
+
+
+def _parse_allowed_origins(raw: str | None, *, env: str) -> tuple[str, ...]:
+    if not raw or not raw.strip():
+        return ()
+    origins: list[str] = []
+    for item in raw.split(","):
+        origin = item.strip()
+        if not origin:
+            continue
+        if origin == "*":
+            if env == "production":
+                raise ValueError("AGENTVCS_ALLOWED_ORIGINS cannot contain wildcard '*' in production")
+            origins.append(origin)
+            continue
+        parsed = urlsplit(origin)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            raise ValueError(f"invalid CORS origin in AGENTVCS_ALLOWED_ORIGINS: {origin!r}")
+        origins.append(f"{parsed.scheme}://{parsed.netloc}")
+    return tuple(dict.fromkeys(origins))
+
+
+def load_and_validate_config(database_override: str | None = None) -> RuntimeConfig:
+    """Resolve and validate environment settings for development, testing, or production."""
+    env = os.environ.get("AGENTVCS_ENV", "development").strip().lower()
+    if env not in _VALID_ENVIRONMENTS:
+        raise ValueError(f"AGENTVCS_ENV must be one of {sorted(_VALID_ENVIRONMENTS)}, got {env!r}")
+
+    backend, target = database_target(database_override)
+    sanitized = sanitize_url(target) if backend == "postgresql" else target
+
+    host = os.environ.get("AGENTVCS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    try:
+        port = int(os.environ.get("AGENTVCS_PORT", "8000"))
+    except ValueError as exc:
+        raise ValueError("AGENTVCS_PORT must be an integer") from exc
+    if not (1 <= port <= 65535):
+        raise ValueError("AGENTVCS_PORT must be between 1 and 65535")
+
+    default_log = "WARNING" if env == "testing" else "INFO"
+    log_level = os.environ.get("AGENTVCS_LOG_LEVEL", default_log).strip().upper()
+    if log_level not in _VALID_LOG_LEVELS:
+        raise ValueError(f"AGENTVCS_LOG_LEVEL must be one of {sorted(_VALID_LOG_LEVELS)}")
+
+    docs_flag = _parse_bool_env("AGENTVCS_DISABLE_DOCS")
+    disable_docs = (env == "production") if docs_flag is None else docs_flag
+
+    try:
+        max_sse = int(os.environ.get("AGENTVCS_MAX_SSE_CONNECTIONS", "100"))
+    except ValueError as exc:
+        raise ValueError("AGENTVCS_MAX_SSE_CONNECTIONS must be an integer") from exc
+    if not (1 <= max_sse <= 5000):
+        raise ValueError("AGENTVCS_MAX_SSE_CONNECTIONS must be between 1 and 5000")
+
+    default_rate = 600 if env == "production" else 0
+    raw_rate = os.environ.get("AGENTVCS_RATE_LIMIT_PER_MINUTE")
+    if raw_rate is None or not raw_rate.strip():
+        rate_limit = default_rate
+    else:
+        try:
+            rate_limit = int(raw_rate)
+        except ValueError as exc:
+            raise ValueError("AGENTVCS_RATE_LIMIT_PER_MINUTE must be an integer") from exc
+    if rate_limit < 0 or rate_limit > 100000:
+        raise ValueError("AGENTVCS_RATE_LIMIT_PER_MINUTE must be between 0 and 100000")
+
+    try:
+        http_timeout = float(os.environ.get("AGENTVCS_HTTP_TIMEOUT", "30.0"))
+    except ValueError as exc:
+        raise ValueError("AGENTVCS_HTTP_TIMEOUT must be numeric") from exc
+    if http_timeout < 1.0:
+        raise ValueError("AGENTVCS_HTTP_TIMEOUT must be at least 1.0 seconds")
+
+    allowed_origins = _parse_allowed_origins(os.environ.get("AGENTVCS_ALLOWED_ORIGINS"), env=env)
+
+    if env == "production":
+        if target == ":memory:":
+            raise ValueError("in-memory ':memory:' SQLite databases are not permitted when AGENTVCS_ENV=production")
+        path_env = os.environ.get("AGENTVCS_DATABASE_PATH")
+        url_env = os.environ.get("AGENTVCS_DATABASE_URL")
+        if database_override is None and path_env and url_env:
+            resolved_path_env = str(Path(path_env).expanduser().resolve()) if path_env != ":memory:" else ":memory:"
+            other = sanitize_url(url_env) if is_postgres_url(url_env) else _resolve_sqlite_url(url_env)
+            if resolved_path_env != other:
+                raise ValueError(
+                    "conflicting AGENTVCS_DATABASE_PATH and AGENTVCS_DATABASE_URL settings in production"
+                )
+        if backend == "postgresql":
+            parsed_pg = urlsplit(target)
+            if (parsed_pg.password or "").strip().lower() in _WEAK_PASSWORDS:
+                raise ValueError(
+                    "PostgreSQL URL must set a strong non-placeholder password when AGENTVCS_ENV=production"
+                )
+        webhook_secret = os.environ.get("AGENTVCS_GITHUB_WEBHOOK_SECRET")
+        if webhook_secret is not None and webhook_secret != "" and len(webhook_secret) < 16:
+            raise ValueError("AGENTVCS_GITHUB_WEBHOOK_SECRET must be at least 16 characters in production")
+
+    return RuntimeConfig(
+        env=env,
+        database_backend=backend,
+        database_target=target,
+        sanitized_database=sanitized,
+        host=host,
+        port=port,
+        log_level=log_level,
+        disable_docs=disable_docs,
+        max_sse_connections=max_sse,
+        rate_limit_per_minute=rate_limit,
+        allowed_origins=allowed_origins,
+        http_timeout=http_timeout,
+    )
 
 
 def is_postgres_url(value: str | None) -> bool:
@@ -111,6 +276,8 @@ def database_diagnostics(database_override: str | None = None) -> dict[str, Any]
     size_bytes: int | None = None
     journal_mode: str | None = None
     migrations: list[str] = []
+    postgres_driver_available: bool | None = None
+    postgres_reachable: bool | None = None
     if backend == "sqlite" and resolved_target != ":memory:":
         db_file = Path(resolved_target)
         exists = db_file.is_file()
@@ -134,8 +301,32 @@ def database_diagnostics(database_override: str | None = None) -> dict[str, Any]
                     conn.close()
             except sqlite3.Error:
                 journal_mode = "unavailable"
+    elif backend == "postgresql":
+        try:
+            import psycopg  # type: ignore[import-untyped]
+
+            postgres_driver_available = True
+            try:
+                with psycopg.connect(resolved_target, connect_timeout=1) as pg_conn:
+                    has_mig = pg_conn.execute(
+                        "SELECT to_regclass('public.schema_migrations')"
+                    ).fetchone()
+                    postgres_reachable = True
+                    if has_mig and has_mig[0]:
+                        exists = True
+                        migrations = [
+                            row[0]
+                            for row in pg_conn.execute(
+                                "SELECT version FROM schema_migrations ORDER BY version"
+                            ).fetchall()
+                        ]
+            except Exception:
+                postgres_reachable = False
+        except ImportError:
+            postgres_driver_available = False
 
     return {
+        "env": os.environ.get("AGENTVCS_ENV", "development").strip().lower() or "development",
         "backend": backend,
         "effective_database_path": effective,
         "source": source,
@@ -147,6 +338,8 @@ def database_diagnostics(database_override: str | None = None) -> dict[str, Any]
         "size_bytes": size_bytes,
         "journal_mode": journal_mode,
         "applied_migrations": migrations,
+        "postgres_driver_available": postgres_driver_available,
+        "postgres_reachable": postgres_reachable,
         "server_url": sanitize_url(os.environ.get("AGENTVCS_SERVER_URL", "http://127.0.0.1:8000")),
         "repositories_root_configured": bool(os.environ.get("AGENTVCS_REPOSITORIES_ROOT")),
     }

@@ -1,8 +1,15 @@
-# AgentVCS Release Notes — `0.1.0` (Phase 8 Release Candidate)
+# AgentVCS Release Notes — `0.1.0` (Phase 14 Production Release Candidate)
 
 ## Summary
 
-AgentVCS `0.1.0` completes Phase 7 (Production Readiness, Real AI Agent Integration, and Release Engineering) and Phase 8 (Release Engineering, Developer Adoption, and Real-World Validation) on top of Phases 1–6.
+AgentVCS `0.1.0` completes Phases 1–14 (Cross-Language Intelligence, PostgreSQL Multi-Process Scalability, Autonomous Multi-Agent Orchestration, Real Multi-Agent Codex Validation, Live Deployment Hardening, and Release Engineering).
+
+## Phase 13–14 Highlights
+
+- **PostgreSQL Readiness, Pool Hardening & Shutdown Safety:** `check_readiness()` supports both SQLite (`sqlite_master`) and PostgreSQL (`to_regclass('public.schema_migrations')`), `PostgresRepository` configures bounded pool timeouts (`AGENTVCS_DB_POOL_TIMEOUT=5.0`s default) failing fast with sanitized HTTP `503 Database temporarily unavailable`, FastAPI `lifespan` closes repositories cleanly on shutdown, and `avcs db info` / `avcs doctor` surface sanitized PostgreSQL diagnostics.
+- **Packaging, Backup & Workflow Hardening:** `pyproject.toml` packages `migrations_postgres/*.sql` alongside SQLite migrations, `server/storage/backup.py` rejects symlinks across backup/verify/restore operations, and `.github/workflows/tests.yml` / `.github/workflows/release.yml` validate PostgreSQL 16 live tests, wheel migration data, clean-venv `/readyz`, frontend builds, and Docker `/readyz`.
+- **Team Onboarding & Outage Sanitization (Phase 13):** Added `avcs project members`, `avcs project add-member`, `avcs project remove-member`, sanitized database exception handling, `demo/phase13_acceptance.py`, and live 3-agent Codex CLI verification (`demo/phase12_codex_validation.py`).
+- **Autonomous Orchestration & Cross-Language Intelligence (Phases 9–12):** Added Tree-sitter Python/JS/JSX/TS/TSX dependency mapping, OpenAPI contract analysis, DAG orchestration plans, CAS assignment, bound approvals, stalled recovery, and Dashboard Orchestration Center (`docs/phase14/`).
 
 ## Phase 8 Highlights
 

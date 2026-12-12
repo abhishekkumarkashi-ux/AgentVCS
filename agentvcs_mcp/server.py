@@ -622,6 +622,7 @@ def create_server(
                 "POST",
                 f"/orchestration/tasks/{task_id}/submit-review",
                 json=body.model_dump(mode="json"),
+                timeout=90.0,
             )
 
         return safe_tool(submit)

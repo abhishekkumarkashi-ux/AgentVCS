@@ -2,7 +2,14 @@
 
 All notable changes to AgentVCS are documented in this file.
 
-## [0.1.0] — Release Candidate (Phases 1–8)
+## [0.1.0] — Production Release Candidate (Phases 1–14)
+
+### Added & Hardened (Phases 9–14)
+- **PostgreSQL & Pool Resilience (Phase 14):** Fixed `/readyz` readiness checks for PostgreSQL (`to_regclass('public.schema_migrations')`), added configurable fast-fail pool bounds (`AGENTVCS_DB_POOL_MIN_SIZE`, `AGENTVCS_DB_POOL_MAX_SIZE`, `AGENTVCS_DB_POOL_TIMEOUT=5.0`s) returning sanitized HTTP `503`, added ASGI `lifespan` repository cleanup on shutdown, and extended `avcs db info` / `avcs doctor` diagnostics safely for PostgreSQL.
+- **Packaging, Security & CI (Phase 14):** Bundled `migrations_postgres/*.sql` in `pyproject.toml` wheel package data, rejected symlinks in `server/storage/backup.py`, hardened `.github/workflows/tests.yml` (PostgreSQL 16 service job + Docker `/readyz` + frontend build) and `.github/workflows/release.yml`, added `tests/test_phase14_release_hardening.py`, and published `docs/phase14/`.
+- **Deployment & Onboarding (Phase 13):** Added `avcs project members`/`add-member`/`remove-member`, sanitized database error `503` handler in `server/main.py`, reproducible acceptance suite (`demo/phase13_acceptance.py`), and setup guides under `docs/phase13/`.
+- **Autonomous Orchestration & Real Validation (Phases 11–12):** Goal-to-DAG task decomposition, wave scheduler, explainable capability matching, CAS task assignment, bound single-use approvals, stalled task recovery, allowlisted validation runner, Dashboard Orchestration Center (`#orchestration-center`), and live 3-agent Codex CLI + headless Chromium validation.
+- **Cross-Language Intelligence & Scalability (Phases 9–10):** Tree-sitter JS/JSX/TS/TSX dependency graphs, OpenAPI backend/frontend contract mapping, coordination risk reports, optional PostgreSQL backend (`agentvcs[postgres]`), and FastAPI + React Task Manager reference app.
 
 ### Added (Phase 8 — Release, Adoption & Real-World Validation)
 - Centralized version source of truth in `server/version.py` (`__version__ = "0.1.0"`), dynamic `pyproject.toml` versioning, `avcs --version`, and `avcs-mcp --version`.

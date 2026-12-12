@@ -48,7 +48,7 @@ avcs-mcp = "agentvcs_mcp.server:run"
 include = ["server*", "cli*", "agentvcs_mcp*", "web*", "action*", "demo*"]
 
 [tool.setuptools.package-data]
-"server.storage" = ["migrations/*.sql"]
+"server.storage" = ["migrations/*.sql", "migrations_postgres/*.sql"]
 "web" = ["templates/*.html", "static/*.css", "static/*.js"]
 
 [tool.pytest.ini_options]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 import json
 import logging
@@ -17,6 +17,42 @@ from uuid import uuid4
 from server.storage.interfaces import Repository
 
 _CORRELATION_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_MAX_TRACKED_CLIENTS = 4096
+
+
+class SlidingWindowRateLimiter:
+    """Bounded per-client fixed-window-free 60s request rate limiter."""
+
+    def __init__(self, limit_per_minute: int, *, window_seconds: float = 60.0) -> None:
+        self.limit = limit_per_minute
+        self.window_seconds = window_seconds
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, client_key: str, now: float | None = None) -> tuple[bool, int]:
+        if self.limit <= 0:
+            return True, 0
+        current = time.monotonic() if now is None else now
+        cutoff = current - self.window_seconds
+        with self._lock:
+            if client_key not in self._buckets and len(self._buckets) >= _MAX_TRACKED_CLIENTS:
+                # Evict expired buckets first, then oldest seen bucket to keep memory bounded
+                expired_keys = [
+                    k for k, q in self._buckets.items() if not q or q[-1] <= cutoff
+                ]
+                for k in expired_keys:
+                    del self._buckets[k]
+                if len(self._buckets) >= _MAX_TRACKED_CLIENTS:
+                    oldest_key = min(self._buckets, key=lambda k: self._buckets[k][-1] if self._buckets[k] else 0.0)
+                    del self._buckets[oldest_key]
+            bucket = self._buckets[client_key]
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.limit:
+                retry_after = max(1, int((bucket[0] + self.window_seconds) - current) + 1)
+                return False, retry_after
+            bucket.append(current)
+            return True, 0
 
 
 def configure_logging() -> logging.Logger:
@@ -118,12 +154,19 @@ class MetricsRegistry:
 
 
 def check_readiness(repository: Repository) -> tuple[bool, dict[str, str]]:
+    dialect = getattr(repository, "dialect", "sqlite")
     try:
         with repository.read() as connection:
             connection.execute("SELECT 1").fetchone()
-            migrations_table = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
-            ).fetchone()
+            if dialect == "postgresql":
+                row = connection.execute(
+                    "SELECT to_regclass('public.schema_migrations') AS table_name"
+                ).fetchone()
+                migrations_table = row["table_name"] if row is not None else None
+            else:
+                migrations_table = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+                ).fetchone()
             if migrations_table is None:
                 return False, {"status": "not_ready", "database": "uninitialized"}
         return True, {"status": "ready", "database": "ok"}

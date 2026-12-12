@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+import os
 import re
 from typing import Any
 
@@ -135,7 +136,14 @@ class PostgresRepository:
 
     dialect = "postgresql"
 
-    def __init__(self, dsn: str, *, min_size: int = 1, max_size: int = 20) -> None:
+    def __init__(
+        self,
+        dsn: str,
+        *,
+        min_size: int | None = None,
+        max_size: int | None = None,
+        pool_timeout: float | None = None,
+    ) -> None:
         try:
             import psycopg
             from psycopg.rows import dict_row
@@ -145,13 +153,33 @@ class PostgresRepository:
                 "PostgreSQL support requires optional packages: pip install 'agentvcs[postgres]'"
             ) from exc
 
+        resolved_min = (
+            min_size
+            if min_size is not None
+            else int(os.environ.get("AGENTVCS_DB_POOL_MIN_SIZE", "1"))
+        )
+        resolved_max = (
+            max_size
+            if max_size is not None
+            else int(os.environ.get("AGENTVCS_DB_POOL_MAX_SIZE", "20"))
+        )
+        resolved_timeout = (
+            pool_timeout
+            if pool_timeout is not None
+            else float(os.environ.get("AGENTVCS_DB_POOL_TIMEOUT", "5.0"))
+        )
+        resolved_min = max(1, resolved_min)
+        resolved_max = max(resolved_min, resolved_max)
+        resolved_timeout = max(0.2, resolved_timeout)
+
         self._psycopg = psycopg
         self._dict_row = dict_row
         self.dsn = dsn
         self._pool = ConnectionPool(
             conninfo=dsn,
-            min_size=min_size,
-            max_size=max_size,
+            min_size=resolved_min,
+            max_size=resolved_max,
+            timeout=resolved_timeout,
             kwargs={"row_factory": dict_row, "autocommit": False},
             open=True,
         )

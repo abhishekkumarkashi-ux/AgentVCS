@@ -12,6 +12,8 @@ On the host (pointing to the configured database):
 avcs db backup
 # Or specify an explicit directory or file path:
 avcs db backup --output C:\backups\agentvcs\
+# Optional retention (keeps at least 1 newest verified backup):
+avcs db backup --output C:\backups\agentvcs\ --keep 7
 ```
 
 Inside Docker Compose (writes to `/data/backups/agentvcs-backup-<UTC>.db` on the persistent volume, or pass a mounted backup path):
@@ -68,3 +70,16 @@ avcs db info --database C:\temp\restored-check.db
    ```
 
 `restore` automatically opens the restored file through `SQLiteRepository`, ensuring WAL mode is enabled and any newer schema migrations apply cleanly if restoring an older backup. All existing human tokens, token hashes, revocation state, projects, agents, claims, and event history remain valid.
+
+## 5. PostgreSQL Production Backup & Restore (`compose.prod.yaml`)
+
+When running with PostgreSQL 16 (`AGENTVCS_DATABASE_URL`), use `pg_dump` / `pg_restore` in custom archive format (`-Fc`):
+
+```bash
+docker compose -f compose.prod.yaml exec -T postgres \
+  pg_dump -U "${POSTGRES_USER:-agentvcs}" -Fc "${POSTGRES_DB:-agentvcs}" > agentvcs-pg-backup.dump
+
+# Restore into an isolated verification DB or stopped production target:
+docker compose -f compose.prod.yaml exec -T postgres \
+  pg_restore -U "${POSTGRES_USER:-agentvcs}" --clean --if-exists -d "${POSTGRES_DB:-agentvcs}" < agentvcs-pg-backup.dump
+```

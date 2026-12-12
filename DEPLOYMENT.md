@@ -42,11 +42,27 @@ avcs login
 
 Optional environment variables:
 
+- `AGENTVCS_ENV`: Startup profile (`development` default, `testing`, or `production`). When set to `production`, `load_and_validate_config()` forbids `:memory:` SQLite, weak/placeholder PostgreSQL passwords, wildcard `*` CORS origins, short webhook secrets (`< 16` chars), and conflicting database variables, while defaulting `AGENTVCS_DISABLE_DOCS=true` and `AGENTVCS_RATE_LIMIT_PER_MINUTE=600`.
 - `AGENTVCS_REPOSITORIES_ROOT`: Directory containing operator-managed project checkouts as direct children named `<project_id>`.
 - `AGENTVCS_GITHUB_WEBHOOK_SECRET`: High-entropy HMAC secret for `POST /webhooks/github`.
-- `AGENTVCS_LOG_LEVEL`: `INFO` (default), `WARNING`, `ERROR`, `DEBUG`.
-- `AGENTVCS_DISABLE_DOCS`: Set `true` in production to disable `/docs`, `/redoc`, and `/openapi.json`.
+- `AGENTVCS_LOG_LEVEL`: `INFO` (default; `WARNING` in `testing`), `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`.
+- `AGENTVCS_DISABLE_DOCS`: `true` disables `/docs`, `/redoc`, and `/openapi.json` (default `true` in `production`, `false` in `development`/`testing`).
+- `AGENTVCS_RATE_LIMIT_PER_MINUTE`: Bounded sliding-window per-client request limit returning HTTP `429` (`0` default in `development`/`testing`, `600` in `production`; `/healthz` and `/readyz` bypass limits).
+- `AGENTVCS_ALLOWED_ORIGINS`: Comma-separated explicit HTTP(S) CORS origins (`*` rejected in `production`; omitted by default).
 - `AGENTVCS_MAX_SSE_CONNECTIONS`: Maximum concurrent `/stream` SSE clients (default `100`).
+- `AGENTVCS_DB_POOL_MIN_SIZE` / `AGENTVCS_DB_POOL_MAX_SIZE` / `AGENTVCS_DB_POOL_TIMEOUT`: Optional PostgreSQL `psycopg_pool` sizing and wait timeout in seconds (defaults: `1`, `20`, `5.0`).
+- `AGENTVCS_HTTP_TIMEOUT`: Optional CLI / MCP HTTP client read timeout in seconds (default `30.0`s; long-running MCP `submit_task_for_review` validation calls allow up to `90.0`s).
+
+## Production PostgreSQL + HTTPS Reverse Proxy Deployment (`compose.prod.yaml`)
+
+For shared multi-agent production teams, `compose.prod.yaml` provisions PostgreSQL 16 on an internal Docker network, builds the AgentVCS image with `AGENTVCS_EXTRAS="[postgres]"` (`AGENTVCS_ENV=production`), and terminates TLS in front of the API using `caddy:2-alpine` ([`deploy/Caddyfile`](deploy/Caddyfile)):
+
+```powershell
+$env:POSTGRES_PASSWORD = "<strong-generated-password>"
+$env:AGENTVCS_DOMAIN = "agentvcs.example.com"  # or "localhost" for local TLS testing
+docker compose -f compose.prod.yaml up --build -d
+docker compose -f compose.prod.yaml exec agentvcs avcs init --project-name prod-team --human-name ProdAdmin
+```
 
 ## Docker Production Deployment
 
@@ -91,7 +107,7 @@ avcs login
 | Endpoint / Command | Auth | Purpose |
 |---|---|---|
 | `GET /healthz` | Public | Process liveness (`{"status":"ok"}`) |
-| `GET /readyz` | Public | SQLite connectivity & migration check (`200 ready` / `503 not_ready`) |
+| `GET /readyz` | Public | SQLite / PostgreSQL connectivity & `schema_migrations` check (`200 ready` / `503 not_ready`) |
 | `GET /metrics` | Admin Bearer | Operational counters, latency stats, active claims/agents, SSE count, DB availability |
 | `avcs db info` | Local CLI | Effective DB path, conflict detection, WAL mode, applied migrations |
 | `avcs mcp doctor` | Local + Token | Validates MCP config, `/readyz`, `/auth/me`, and `/agents/session` |
@@ -99,6 +115,6 @@ avcs login
 
 ## CI/CD Workflows
 
-- `.github/workflows/tests.yml`: Runs on `push` to `main` and `pull_request` with `contents: read` permission. Installs editable `.[dev]` on Python 3.12, runs `pip check`, `compileall`, template JSON/YAML checks, `node --check web/static/dashboard.js`, root pytest, `demo/sample_project` pytest, benchmark smoke test, and Docker Compose/image build + `/healthz` smoke test.
+- `.github/workflows/tests.yml`: Runs on `push` and `pull_request` with `contents: read` permission. Installs editable `.[dev]` on Python 3.12, runs `pip check`, `compileall`, CLI version smoke checks, template JSON/YAML checks, `node --check web/static/dashboard.js` and `demo/phase12_dashboard_check.mjs`, Task Manager frontend tests/build, root/sample/Task Manager pytest suites, benchmark smoke test, live PostgreSQL 16 service verification (`postgres-verify`), and Docker Compose/image build + `/healthz` + `/readyz` smoke checks.
 - `.github/workflows/agentvcs-verify.yml`: Reusable PR verification workflow (`avcs verify --mode all`). Fork PRs do not receive repository secrets; `pull_request_target` is intentionally avoided.
-- `.github/workflows/release.yml`: Manual `workflow_dispatch` release-candidate build and artifact upload (`dist/` + `SHA256SUMS.txt` + Docker build). Does **not** automatically publish releases.
+- `.github/workflows/release.yml`: Manual `workflow_dispatch` release-candidate build, PostgreSQL/SQLite wheel content verification, clean-venv import & `/readyz` check, `SHA256SUMS.txt`, and Docker build. Does **not** automatically publish releases.

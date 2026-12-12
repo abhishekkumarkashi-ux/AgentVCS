@@ -729,6 +729,10 @@ def db_backup_cmd(
         str | None,
         typer.Option(help="Source SQLite database path; defaults to AGENTVCS_DATABASE_PATH/URL"),
     ] = None,
+    keep: Annotated[
+        int | None,
+        typer.Option(min=1, help="Optional number of newest timestamped backups to retain (>= 1)"),
+    ] = None,
 ) -> None:
     """Create and verify a consistent SQLite online backup."""
     try:
@@ -737,7 +741,7 @@ def db_backup_cmd(
             raise ValueError(
                 "SQLite online backup is only supported for SQLite databases; use pg_dump for PostgreSQL"
             )
-        report = create_sqlite_backup(source, output)
+        report = create_sqlite_backup(source, output, keep=keep)
     except (FileExistsError, FileNotFoundError, sqlite3.Error, ValueError, OSError) as error:
         _fail(error)
     typer.echo(json.dumps(report, indent=2))
@@ -840,6 +844,11 @@ def doctor_cmd(
         db_info = database_diagnostics(database)
         if db_info["configuration_conflict"]:
             issues.append("database configuration conflict between AGENTVCS_DATABASE_PATH and AGENTVCS_DATABASE_URL")
+        if db_info.get("backend") == "postgresql":
+            if db_info.get("postgres_driver_available") is False:
+                issues.append("PostgreSQL backend configured but psycopg driver is not installed")
+            elif strict and db_info.get("postgres_reachable") is False:
+                issues.append("configured PostgreSQL database is unreachable")
     except ValueError as error:
         db_info = {"error": str(error)}
         issues.append(f"invalid database configuration: {error}")

@@ -29,21 +29,24 @@ jobs:
       - name: Install build and test tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,release]"
+          python -m pip install -e ".[dev,postgres,release]"
           python -m pip check
       - name: Compile and validate assets
         run: |
           python -m compileall -q server cli agentvcs_mcp web action demo tests
           node --check web/static/dashboard.js
+          node --check demo/phase12_dashboard_check.mjs
           docker compose config -q
       - name: Run full test suite
         run: |
           python -m pytest -o addopts="" -q
           python -m pytest -q demo/sample_project/tests
+          python -m pytest -q demo/phase9_task_manager/backend/tests
       - name: Build and validate distribution archives
         run: |
           python -m build
           twine check dist/*
+          python -c "import zipfile, glob; z = zipfile.ZipFile(glob.glob('dist/*.whl')[0]); names = z.namelist(); assert any('migrations_postgres/001_all.sql' in n for n in names), names; assert any('migrations/008_phase11_orchestration.sql' in n for n in names), names"
           sha256sum dist/* > dist/SHA256SUMS.txt
           cat dist/SHA256SUMS.txt
       - name: Verify clean wheel installation in isolated venv
@@ -54,6 +57,7 @@ jobs:
           /tmp/wheel-test-venv/bin/avcs --version
           /tmp/wheel-test-venv/bin/avcs-mcp --version
           (cd /tmp && /tmp/wheel-test-venv/bin/avcs db info --database /tmp/wheel-smoke.db)
+          (cd /tmp && /tmp/wheel-test-venv/bin/python -c "import os, tempfile; from fastapi.testclient import TestClient; from server.main import create_app; d = tempfile.mkdtemp(); app = create_app(os.path.join(d, 'smoke.db')); client = TestClient(app); r = client.get('/readyz'); assert r.status_code == 200, r.text")
       - name: Build Docker image
         run: docker build -t "agentvcs:${{ inputs.release_tag }}" .
       - name: Upload release candidate artifacts (no automatic publish)

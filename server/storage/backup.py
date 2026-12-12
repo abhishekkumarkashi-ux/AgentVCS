@@ -17,8 +17,15 @@ def default_backup_filename(now: datetime | None = None) -> str:
     return f"agentvcs-backup-{ts}.db"
 
 
+def _reject_symlink(path: Path, label: str) -> None:
+    if path.is_symlink():
+        raise ValueError(f"{label} must not be a symbolic link")
+
+
 def verify_sqlite_backup(backup_path: str | Path) -> dict[str, Any]:
-    path = Path(backup_path).expanduser().resolve()
+    raw = Path(backup_path).expanduser()
+    _reject_symlink(raw, "backup path")
+    path = raw.resolve()
     if not path.is_file():
         raise FileNotFoundError(f"backup file does not exist: {path}")
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10.0)
@@ -65,11 +72,36 @@ def verify_sqlite_backup(backup_path: str | Path) -> dict[str, Any]:
     }
 
 
+def prune_sqlite_backups(backup_directory: str | Path, *, keep: int) -> list[str]:
+    """Delete oldest timestamped AgentVCS backups while always preserving at least `keep >= 1`."""
+    if keep < 1:
+        raise ValueError("keep must be at least 1 so at least one verified backup is always retained")
+    directory = Path(backup_directory).expanduser().resolve()
+    if not directory.is_dir():
+        return []
+    candidates = sorted(
+        (p for p in directory.glob("agentvcs-backup-*.db") if p.is_file() and not p.is_symlink()),
+        key=lambda p: (p.stat().st_mtime, p.name),
+        reverse=True,
+    )
+    removed: list[str] = []
+    for old_file in candidates[keep:]:
+        old_file.unlink(missing_ok=True)
+        removed.append(str(old_file))
+    return removed
+
+
 def create_sqlite_backup(
     source_database: str | Path,
     destination: str | Path | None = None,
+    *,
+    keep: int | None = None,
 ) -> dict[str, Any]:
-    source = Path(source_database).expanduser().resolve()
+    if keep is not None and keep < 1:
+        raise ValueError("keep must be at least 1 so at least one verified backup is always retained")
+    raw_source = Path(source_database).expanduser()
+    _reject_symlink(raw_source, "source database")
+    source = raw_source.resolve()
     if not source.is_file():
         raise FileNotFoundError(f"source database does not exist: {source}")
 
@@ -77,6 +109,7 @@ def create_sqlite_backup(
         target = source.parent / "backups" / default_backup_filename()
     else:
         dest_path = Path(destination).expanduser()
+        _reject_symlink(dest_path, "backup destination")
         if dest_path.exists() and dest_path.is_dir():
             target = dest_path / default_backup_filename()
         elif str(destination).endswith(("/", "\\")):
@@ -84,6 +117,7 @@ def create_sqlite_backup(
         else:
             target = dest_path
     target = target.resolve()
+    _reject_symlink(target, "backup destination")
     if target == source:
         raise ValueError("backup destination must be different from the active database path")
     if target.exists():
@@ -109,9 +143,11 @@ def create_sqlite_backup(
         raise
 
     verification = verify_sqlite_backup(target)
+    pruned = prune_sqlite_backups(target.parent, keep=keep) if keep is not None else []
     return {
         **verification,
         "source_database": str(source),
+        "pruned_backups": pruned,
     }
 
 
@@ -122,8 +158,13 @@ def restore_sqlite_backup(
     force: bool = False,
 ) -> dict[str, Any]:
     verification = verify_sqlite_backup(backup_path)
-    source = Path(backup_path).expanduser().resolve()
-    target = Path(target_database).expanduser().resolve()
+    raw_source = Path(backup_path).expanduser()
+    raw_target = Path(target_database).expanduser()
+    _reject_symlink(raw_source, "backup path")
+    _reject_symlink(raw_target, "target database")
+    source = raw_source.resolve()
+    target = raw_target.resolve()
+    _reject_symlink(target, "target database")
     if source == target:
         raise ValueError("backup source and restore target must be different files")
     if target.exists() and not force:
