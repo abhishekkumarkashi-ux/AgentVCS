@@ -1,8 +1,13 @@
 # AgentVCS External Beta — Getting Started Guide
 
-This guide walks an independent developer (with no prior checkout or development environment) through installing AgentVCS `v0.1.0`, starting the server, registering two independent agents, connecting them over MCP, and inspecting the live dashboard.
+This guide walks an independent developer (with no prior checkout or development environment) through installing AgentVCS from the current `main` branch, starting the server, registering two independent agents, connecting them over MCP, and inspecting the live dashboard.
 
-> **Important:** Use a dedicated disposable directory and database (for example `%TEMP%\agentvcs-beta` on Windows or `/tmp/agentvcs-beta` on Linux/macOS) so beta testing never touches existing repositories or databases. Never paste real tokens or credentials into issues or test reports.
+## Security Reminders (Read Before Starting)
+
+- **Isolated database & repo:** Always set an explicit `AGENTVCS_DATABASE_PATH` inside a disposable temp directory (`%TEMP%\agentvcs-beta` on Windows or `/tmp/agentvcs-beta` on Linux/macOS) and test only inside a disposable sandbox Git repository.
+- **Separate agent credentials:** Create one non-admin human account and bearer token per agent (`avcs human create`). Never share `<ADMIN_TOKEN>` across agents, never hardcode tokens in `.codex/config.toml`, `.mcp.json`, or `.vscode/mcp.json`, and keep client config files out of Git.
+- **Loopback-only binding:** Keep `--host 127.0.0.1` for local beta tests. Do **not** bind `0.0.0.0` or expose the server beyond localhost without TLS termination, `AGENTVCS_ENV=production`, and explicit `AGENTVCS_ALLOWED_ORIGINS`.
+- **Token revocation & submission safety:** Never paste real tokens, passwords, or raw `Authorization` headers into issues or reports. If a test token is exposed, inspect/revoke it as admin with `avcs token list --human-id <HUMAN_ID>`, `avcs token revoke <TOKEN_ID>`, or `avcs token rotate --human-id <HUMAN_ID>`.
 
 ---
 
@@ -18,9 +23,9 @@ This guide walks an independent developer (with no prior checkout or development
 
 ---
 
-## 2. Clean Installation From Published Release `v0.1.0`
+## 2. Clean Installation From Current `main` Branch
 
-At `v0.1.0`, `agentvcs` is **not published on PyPI** and the GitHub Release page does **not** attach prebuilt `.whl`/`.tar.gz` binaries yet. Install directly from the published `v0.1.0` Git tag inside a fresh virtual environment outside any repository checkout:
+At `v0.1.0`, `agentvcs` is **not published on PyPI**, the GitHub Release page attaches source archives only (no `.whl`/`.tar.gz` assets yet), and the beta test suite (`demo/beta_scenario.py`, `docs/beta-testing/`, and deterministic task-ordering fixes) was merged into `main` after `v0.1.0`. Install from the current `main` branch inside a fresh virtual environment outside any existing repository checkout until a new release tag is published:
 
 ### Windows PowerShell
 
@@ -31,7 +36,7 @@ cd "$env:TEMP\agentvcs-beta"
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install "git+https://github.com/abhishekkumarkashi-ux/AgentVCS.git@v0.1.0"
+python -m pip install "git+https://github.com/abhishekkumarkashi-ux/AgentVCS.git@main"
 
 avcs --version
 avcs-mcp --version
@@ -46,7 +51,7 @@ cd /tmp/agentvcs-beta
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install "git+https://github.com/abhishekkumarkashi-ux/AgentVCS.git@v0.1.0"
+python -m pip install "git+https://github.com/abhishekkumarkashi-ux/AgentVCS.git@main"
 
 avcs --version
 avcs-mcp --version
@@ -59,8 +64,8 @@ avcs 0.1.0
 avcs-mcp 0.1.0
 ```
 
-> **Alternative (source clone of `v0.1.0`):** If you want local copies of `compose.yaml`, `templates/mcp/`, or `demo/`, clone the release tag separately:
-> `git clone --branch v0.1.0 --depth 1 https://github.com/abhishekkumarkashi-ux/AgentVCS.git`
+> **Alternative (source clone of `main`):** If you also want local copies of `compose.yaml`, `templates/mcp/`, or `docs/`, clone `main` separately:
+> `git clone --branch main --depth 1 https://github.com/abhishekkumarkashi-ux/AgentVCS.git`
 > and run `python -m pip install .` inside the venv.
 
 ---
@@ -130,9 +135,9 @@ curl -fsS http://127.0.0.1:8000/readyz && echo
 avcs login
 ```
 
-Create two **separate** human accounts (never share one token across agents) and grant both access to `<PROJECT_ID>`:
+Create two **separate** human accounts (never share one token across agents) and grant both access to `<PROJECT_ID>` (works identically on Windows PowerShell and Linux/macOS `bash`):
 
-```powershell
+```bash
 avcs human create --name "Beta Agent A"
 # Save Human ID (<HUMAN_A_ID>) and Bearer token (<TOKEN_A>)
 
@@ -144,9 +149,13 @@ avcs project add-member --project-id <PROJECT_ID> --human-id <HUMAN_B_ID>
 avcs project members --project-id <PROJECT_ID>
 ```
 
-Initialize a disposable Git repository directly under `<AGENTVCS_REPOSITORIES_ROOT>\<PROJECT_ID>` so static analysis and Git verification work:
+> **MCP vs. CLI Agent Registration:** `python -m agentvcs_mcp.server` (and `avcs mcp doctor`) automatically registers or refreshes an agent session (`POST /agents/session`) at startup using `AGENTVCS_PROJECT_ID`, `AGENTVCS_TOOL`, and `AGENTVCS_AGENT_LABEL`. If you run CLI claim commands manually (`avcs claim`, `avcs release`, `avcs heartbeat`) outside MCP, register first as that human (`AGENTVCS_TOKEN="<TOKEN_A>"`) to obtain `<AGENT_ID>`:
+> `avcs agent register --project-id <PROJECT_ID> --tool codex --label agent-a`
+
+Initialize a disposable Git repository directly under `<AGENTVCS_REPOSITORIES_ROOT>/<PROJECT_ID>` so static analysis and Git verification work:
 
 ```powershell
+# Windows PowerShell
 $repo = "$env:TEMP\agentvcs-beta\repos\<PROJECT_ID>"
 mkdir "$repo\backend" -Force | Out-Null
 cd $repo
@@ -160,16 +169,30 @@ git add .
 git commit -m "Baseline beta repo"
 ```
 
+```bash
+# Linux / macOS
+mkdir -p "/tmp/agentvcs-beta/repos/<PROJECT_ID>/backend"
+cd "/tmp/agentvcs-beta/repos/<PROJECT_ID>"
+printf "export const API_URL = '/api/items';\n" > frontend_ui.js
+printf "def get_items():\n    return []\n" > backend/api.py
+printf "# Shared Beta Notes\n" > shared_notes.md
+git init -b main
+git config user.name "Beta Tester"
+git config user.email "beta@example.invalid"
+git add .
+git commit -m "Baseline beta repo"
+```
+
 ---
 
 ## 5. Connect Two Agents Through MCP
 
-Because `pip install git+...@v0.1.0` does not ship `templates/mcp/` files into `site-packages`, configure each client directly using environment-variable forwarding (never hardcode tokens in config files).
+Because `pip install git+...@main` does not copy `templates/mcp/` files into `site-packages`, configure each client directly using environment-variable forwarding (never hardcode tokens in config files).
 
 Validate each agent's MCP configuration **before** launching the AI client:
 
 ```powershell
-# Agent A shell:
+# Windows PowerShell (Agent A shell):
 $env:AGENTVCS_SERVER_URL = "http://127.0.0.1:8000"
 $env:AGENTVCS_PROJECT_ID = "<PROJECT_ID>"
 $env:AGENTVCS_TOKEN = "<TOKEN_A>"
@@ -179,7 +202,18 @@ avcs mcp doctor
 avcs doctor --strict
 ```
 
-Repeat in a separate shell for Agent B with `<TOKEN_B>` and `AGENTVCS_AGENT_LABEL = "agent-b"`.
+```bash
+# Linux / macOS (Agent A shell):
+export AGENTVCS_SERVER_URL="http://127.0.0.1:8000"
+export AGENTVCS_PROJECT_ID="<PROJECT_ID>"
+export AGENTVCS_TOKEN="<TOKEN_A>"
+export AGENTVCS_TOOL="codex"          # or claude_code / copilot / custom
+export AGENTVCS_AGENT_LABEL="agent-a"
+avcs mcp doctor
+avcs doctor --strict
+```
+
+Repeat in a separate shell for Agent B with `<TOKEN_B>` and `AGENTVCS_AGENT_LABEL="agent-b"`.
 
 ### Option A: OpenAI Codex CLI (`~/.codex/config.toml` or `.codex/config.toml`)
 
@@ -205,6 +239,18 @@ default_tools_approval_mode = "approve"
 
 ### Option B: Claude Code (`.mcp.json`)
 
+If you use `.mcp.json` with `${AGENTVCS_PYTHON}`, you **must** export `AGENTVCS_PYTHON` pointing to your `.venv` Python 3.12 interpreter in the shell before launching `claude` (otherwise spawning `${AGENTVCS_PYTHON}` fails with `ENOENT`):
+
+```powershell
+# Windows PowerShell:
+$env:AGENTVCS_PYTHON = "$env:TEMP\agentvcs-beta\.venv\Scripts\python.exe"
+```
+
+```bash
+# Linux / macOS:
+export AGENTVCS_PYTHON="/tmp/agentvcs-beta/.venv/bin/python"
+```
+
 ```json
 {
   "mcpServers": {
@@ -224,10 +270,17 @@ default_tools_approval_mode = "approve"
 }
 ```
 
-Or register via CLI:
+Or register via CLI (embeds the resolved Python path directly without needing `AGENTVCS_PYTHON`):
 
 ```powershell
+# Windows PowerShell:
 claude mcp add --transport stdio --scope project agentvcs -- "$env:TEMP\agentvcs-beta\.venv\Scripts\python.exe" -m agentvcs_mcp.server
+claude mcp list
+```
+
+```bash
+# Linux / macOS:
+claude mcp add --transport stdio --scope project agentvcs -- /tmp/agentvcs-beta/.venv/bin/python -m agentvcs_mcp.server
 claude mcp list
 ```
 
@@ -279,5 +332,5 @@ claude mcp list
 ## 7. Next Steps
 
 - Execute the test cases in [BETA_TEST_PLAN.md](BETA_TEST_PLAN.md).
-- Run the automated reproducible check (`demo/beta_scenario.py`).
-- Record results using [TEST_RESULTS_TEMPLATE.md](TEST_RESULTS_TEMPLATE.md) and review [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+- Run the automated reproducible check: `python -m demo.beta_scenario`.
+- Record results using [TEST_RESULTS_TEMPLATE.md](TEST_RESULTS_TEMPLATE.md), review [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md), and file redacted feedback at <https://github.com/abhishekkumarkashi-ux/AgentVCS/issues>.

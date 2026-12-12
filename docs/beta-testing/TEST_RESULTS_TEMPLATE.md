@@ -12,7 +12,7 @@ Complete this template after executing [BETA_TEST_PLAN.md](BETA_TEST_PLAN.md).
 - **OS & Architecture:** `<Windows 11 x64 / Ubuntu 24.04 x64 / macOS arm64>`
 - **Python Version:** `<python --version>`
 - **Git Version:** `<git --version>`
-- **Install Method:** `<git+https://...@v0.1.0 | git clone v0.1.0 + pip install . | Docker Compose>`
+- **Install Method:** `<git+https://...@main | git clone main + pip install . | Docker Compose>`
 - **AgentVCS Version Output (`avcs --version`):** `<avcs 0.1.0>`
 - **Database Backend:** `<SQLite | PostgreSQL 16>`
 - **AI Clients Tested (exact versions):**
@@ -73,3 +73,11 @@ Record every error message, confusing workflow step, missing CLI command, or doc
   1. `<item 1>`
   2. `<item 2>`
   3. `<item 3>`
+
+---
+
+## 6. How to Submit Beta Feedback
+
+1. Verify no bearer tokens, passwords, or private host paths remain in your copy of this report.
+2. Collect redacted environment diagnostics (`avcs db info` and `avcs doctor`).
+3. Open an issue at **<https://github.com/abhishekkumarkashi-ux/AgentVCS/issues>** with this completed report and your redacted diagnostics attached.
