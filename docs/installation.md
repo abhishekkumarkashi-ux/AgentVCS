@@ -24,18 +24,28 @@ python --version
 
 ### 2. Install AgentVCS
 
-From a built wheel:
+> **Distribution status (`v0.1.0`):** `agentvcs` is **not** published on PyPI, and the `v0.1.0` GitHub Release currently contains automatic source archives only (no attached `.whl` or `.tar.gz` assets yet). External beta testers without a source checkout should install directly from the `v0.1.0` Git tag; see also [External Beta Getting Started](beta-testing/GETTING_STARTED.md).
+
+From the published `v0.1.0` Git tag (no local clone required):
 
 ```powershell
 python -m pip install --upgrade pip
-python -m pip install dist\agentvcs-0.1.0-py3-none-any.whl
+python -m pip install "git+https://github.com/abhishekkumarkashi-ux/AgentVCS.git@v0.1.0"
 ```
 
-Or from a local source checkout:
+Or from a cloned `v0.1.0` checkout (recommended if you also want local `templates/mcp/`, `compose.yaml`, `compose.prod.yaml`, and `demo/`):
 
 ```powershell
+git clone --branch v0.1.0 --depth 1 https://github.com/abhishekkumarkashi-ux/AgentVCS.git
+cd AgentVCS
 python -m pip install --upgrade pip
 python -m pip install .
+```
+
+Or after building a wheel locally inside a checkout (`python -m pip install ".[release]"` then `python -m build`):
+
+```powershell
+python -m pip install dist\agentvcs-0.1.0-py3-none-any.whl
 ```
 
 Verify the installed entry points:
@@ -45,7 +55,11 @@ avcs --version
 avcs-mcp --version
 ```
 
+*(Note: `pip install git+...@v0.1.0` and built wheels install `server`, `cli`, `agentvcs_mcp`, `web`, `action`, `demo`, SQLite/PostgreSQL migrations, and web static assets. Repository-root files such as `templates/mcp/`, `compose.yaml`, `compose.prod.yaml`, and `.env.example` are not copied into Python `site-packages`; use inline MCP snippets from [MCP_SETUP.md](../MCP_SETUP.md) or [GETTING_STARTED.md](beta-testing/GETTING_STARTED.md) unless working from a clone.)*
+
 ### 3. Initialize database and administrator token
+
+Always export `AGENTVCS_DATABASE_PATH` identically in every shell running `avcs init` or `uvicorn server.main:app`. Without it, SQLite resolves `./agentvcs.db` relative to each terminal's current directory and silently creates separate databases. Client commands (`avcs login`, `avcs claim`, `avcs-mcp`) talk over HTTP to `AGENTVCS_SERVER_URL`, not SQLite directly.
 
 ```powershell
 $env:AGENTVCS_DATABASE_PATH = (Join-Path $PWD "agentvcs.db")
@@ -62,6 +76,8 @@ avcs db info
 Record the printed `Project ID` and one-time `Administrator token`.
 
 ### 4. Start the server and verify health
+
+In the **same terminal** (or after setting the same `AGENTVCS_DATABASE_PATH`):
 
 ```powershell
 $env:AGENTVCS_TOKEN = "<administrator token>"

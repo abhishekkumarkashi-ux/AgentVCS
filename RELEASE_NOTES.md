@@ -55,8 +55,9 @@ Measured locally on Python `3.12.10` (`python -m demo.benchmark --iterations 200
 
 ## Known Limitations
 
-- Hosted GitHub Actions runs (`tests.yml`, `agentvcs-verify.yml`, `release.yml`) and real GitHub webhook delivery remain unverified against GitHub's cloud service from this local environment.
-- Claude Code (`2.1.341`) interactive LLM sessions and VS Code Copilot GUI chat sessions remain unverified (Codex CLI real sessions and official MCP SDK integration tests were executed).
-- No built-in TLS termination or HTTP rate limiting (deploy behind a TLS reverse proxy or Tailscale).
+- Hosted GitHub Actions `Tests` and `Release Candidate Verification` passed on commit `219968f` (`v0.1.0`); real external GitHub.com webhook delivery remains unverified against GitHub's cloud service.
+- `agentvcs` is not published on PyPI, and GitHub Release `v0.1.0` currently attaches source archives only (no downloadable `.whl` or `.tar.gz` assets yet). Install directly via `pip install "git+https://github.com/abhishekkumarkashi-ux/AgentVCS.git@v0.1.0"` or a local source clone (`MIT` license at `LICENSE`).
+- Claude Code interactive LLM sessions and VS Code Copilot GUI chat sessions remain externally unverified (`codex-cli` up to `0.177.1` real stdio sessions and official MCP SDK integration tests were executed).
+- No built-in TLS termination (terminate TLS behind Caddy/Nginx or Tailscale; built-in rate limiting is disabled by default in `development` profile and defaults to `600/min` in `production`).
 - Reliability verification records (`POST /intelligence/verification`) are authenticated but self-reported.
-- No formal third-party penetration test or external dependency CVE audit was performed.
+- No formal third-party penetration test was performed.

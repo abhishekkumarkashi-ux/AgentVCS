@@ -38,5 +38,6 @@ Trigger `.github/workflows/release.yml` manually via GitHub Actions `workflow_di
 - [x] `python -m build` and `twine check dist/*` pass; clean wheel installation verified.
 - [x] `docker build`, `/healthz`, `/readyz`, persistence across restart, and online backup verified.
 - [x] `pip check`, `SECURITY.md`, `CONTRIBUTING.md`, `README.md`, and `docs/phase14/` are up to date.
-- [ ] **Human approval gate:** Add a `LICENSE` file chosen by the repository owner before publishing publicly.
-- [ ] **Human approval gate:** Merge approved release branch to `main`, create annotated Git tag `v0.1.0`, and publish GitHub Release / PyPI package only after explicit maintainer approval.
+- [x] `LICENSE` committed (`MIT`, commit `672898f`).
+- [x] `main` merge (`589bb62`), release workflow npm fix (`219968f`), annotated Git tag `v0.1.0`, and initial GitHub Release `v0.1.0` created.
+- [ ] **Maintainer action pending:** Attach `.whl` / `.tar.gz` distribution binaries and `SHA256SUMS.txt` to GitHub Release `v0.1.0` (or future patch release) and/or publish to PyPI (not published on PyPI yet).

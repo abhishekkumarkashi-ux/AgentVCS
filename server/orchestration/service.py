@@ -50,6 +50,18 @@ DEFAULT_HEARTBEAT_STALL_SECONDS = 300
 DEFAULT_REVIEW_STALL_SECONDS = 900
 DEFAULT_RECONNECT_GRACE_SECONDS = 60
 
+_TASK_SORT_STATUS_RANK = {
+    TaskStatus.READY.value: 0,
+    TaskStatus.IN_PROGRESS.value: 1,
+    TaskStatus.ASSIGNED.value: 2,
+    TaskStatus.REVIEW.value: 3,
+    TaskStatus.BLOCKED.value: 4,
+    TaskStatus.PROPOSED.value: 5,
+    TaskStatus.FAILED.value: 6,
+    TaskStatus.COMPLETED.value: 7,
+    TaskStatus.CANCELLED.value: 8,
+}
+
 
 def _safe_overlap(left: str, right: str) -> bool:
     if not left or not right:
@@ -136,9 +148,18 @@ class OrchestrationService:
         return int(cur.lastrowid)
 
     @staticmethod
-    def _task_dict(row: Any, *, upstream: list[dict[str, Any]] | None = None, downstream: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def _task_dict(
+        row: Any,
+        *,
+        upstream: list[dict[str, Any]] | None = None,
+        downstream: list[dict[str, Any]] | None = None,
+        task_key: str | None = None,
+        wave_index: int = 0,
+        assignable: bool = False,
+    ) -> dict[str, Any]:
         return {
             "id": row["id"],
+            "task_key": task_key,
             "plan_id": row["plan_id"],
             "project_id": row["project_id"],
             "parent_task_id": row["parent_task_id"],
@@ -151,6 +172,8 @@ class OrchestrationService:
             "estimated_complexity": row["estimated_complexity"],
             "risk_level": row["risk_level"],
             "status": row["status"],
+            "wave_index": wave_index,
+            "assignable": assignable,
             "assigned_agent_id": row["assigned_agent_id"],
             "lease_expires_at": row["lease_expires_at"],
             "last_heartbeat_at": row["last_heartbeat_at"],
@@ -165,6 +188,21 @@ class OrchestrationService:
         }
 
     @staticmethod
+    def _public_plan_config(raw_config_json: str | None) -> dict[str, Any]:
+        parsed = json.loads(raw_config_json or "{}")
+        if not isinstance(parsed, dict):
+            return {}
+        return {key: value for key, value in parsed.items() if key != "_task_meta"}
+
+    @staticmethod
+    def _task_meta_from_config(raw_config_json: str | None) -> dict[str, dict[str, Any]]:
+        parsed = json.loads(raw_config_json or "{}")
+        if not isinstance(parsed, dict):
+            return {}
+        meta = parsed.get("_task_meta")
+        return meta if isinstance(meta, dict) else {}
+
+    @staticmethod
     def _plan_dict(row: Any, tasks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         return {
             "id": row["id"],
@@ -175,7 +213,7 @@ class OrchestrationService:
             "created_by": row["created_by"],
             "approved_by": row["approved_by"],
             "approved_at": row["approved_at"],
-            "config": json.loads(row["config_json"] or "{}"),
+            "config": OrchestrationService._public_plan_config(row["config_json"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             **({"tasks": tasks} if tasks is not None else {}),
@@ -203,6 +241,12 @@ class OrchestrationService:
         }
 
     def _load_plan_tasks_and_deps(self, connection: Transaction, plan_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        plan_row = connection.execute(
+            "SELECT status, config_json FROM execution_plans WHERE id = ?",
+            (plan_id,),
+        ).fetchone()
+        plan_status = plan_row["status"] if plan_row is not None else ""
+        task_meta = self._task_meta_from_config(plan_row["config_json"] if plan_row is not None else None)
         task_rows = connection.execute(
             """SELECT * FROM orchestration_tasks WHERE plan_id = ?
                ORDER BY priority DESC, created_at ASC, id ASC""",
@@ -234,15 +278,45 @@ class OrchestrationService:
             dependents_by_task.setdefault(dep["depends_on_task_id"], []).append(
                 {"task_id": dep["task_id"], "kind": dep["dependency_kind"]}
             )
-        tasks = [
+        status_by_id = {row["id"]: row["status"] for row in task_rows}
+        plan_assignable = plan_status in {PlanStatus.APPROVED.value, PlanStatus.ACTIVE.value}
+        raw_tasks = [
             self._task_dict(
                 row,
                 upstream=deps_by_task.get(row["id"], []),
                 downstream=dependents_by_task.get(row["id"], []),
+                task_key=task_meta.get(row["id"], {}).get("task_key"),
+                assignable=(
+                    plan_assignable
+                    and row["status"] == TaskStatus.READY.value
+                    and all(
+                        status_by_id.get(dep["task_id"]) == TaskStatus.COMPLETED.value
+                        for dep in deps_by_task.get(row["id"], [])
+                    )
+                ),
             )
             for row in task_rows
         ]
-        return tasks, dep_list
+        wave_index_by_id: dict[str, int] = {}
+        try:
+            for wave_idx, wave_tasks in enumerate(compute_parallel_waves(raw_tasks, dep_list)):
+                for wt in wave_tasks:
+                    wave_index_by_id[wt["id"]] = wave_idx
+        except ValueError:
+            wave_index_by_id = {t["id"]: 0 for t in raw_tasks}
+        for t in raw_tasks:
+            t["wave_index"] = wave_index_by_id.get(t["id"], 0)
+        raw_tasks.sort(
+            key=lambda t: (
+                _TASK_SORT_STATUS_RANK.get(t["status"], 99),
+                t["wave_index"],
+                -int(t["priority"]),
+                int(task_meta.get(t["id"], {}).get("order", 10**9)),
+                t["created_at"],
+                t["id"],
+            )
+        )
+        return raw_tasks, dep_list
 
     def _require_plan(self, connection: Transaction, plan_id: str, project_id: str | None = None):
         row = connection.execute(
@@ -354,6 +428,11 @@ class OrchestrationService:
         )
 
         key_to_task_id = {spec.key: new_id("task") for spec in draft_specs}
+        stored_config = dict(request.config)
+        stored_config["_task_meta"] = {
+            key_to_task_id[spec.key]: {"task_key": spec.key, "order": idx}
+            for idx, spec in enumerate(draft_specs)
+        }
 
         with self.repository.transaction(immediate=True) as conn:
             self.core_service._require_project_member(conn, request.project_id, human_id)
@@ -368,7 +447,7 @@ class OrchestrationService:
                     request.goal.strip(),
                     initial_plan_status,
                     human_id,
-                    json.dumps(request.config, sort_keys=True),
+                    json.dumps(stored_config, sort_keys=True),
                     now_text,
                     now_text,
                 ),
@@ -458,8 +537,19 @@ class OrchestrationService:
                 tasks, deps = self._load_plan_tasks_and_deps(conn, row["id"])
                 waves = compute_parallel_waves(tasks, deps) if tasks else []
                 item = self._plan_dict(row, tasks)
+                item["ready_task_ids"] = [t["id"] for t in tasks if t["assignable"]]
                 item["waves"] = [
-                    [{"task_id": t["id"], "title": t["title"], "status": t["status"], "priority": t["priority"]} for t in wave]
+                    [
+                        {
+                            "task_id": t["id"],
+                            "task_key": t.get("task_key"),
+                            "title": t["title"],
+                            "status": t["status"],
+                            "priority": t["priority"],
+                            "assignable": t["assignable"],
+                        }
+                        for t in wave
+                    ]
                     for wave in waves
                 ]
                 out.append(item)
@@ -472,9 +562,20 @@ class OrchestrationService:
             tasks, deps = self._load_plan_tasks_and_deps(conn, plan_id)
             waves = compute_parallel_waves(tasks, deps) if tasks else []
         result = self._plan_dict(row, tasks)
+        result["ready_task_ids"] = [t["id"] for t in tasks if t["assignable"]]
         result["dependencies"] = deps
         result["waves"] = [
-            [{"task_id": t["id"], "title": t["title"], "status": t["status"], "priority": t["priority"]} for t in wave]
+            [
+                {
+                    "task_id": t["id"],
+                    "task_key": t.get("task_key"),
+                    "title": t["title"],
+                    "status": t["status"],
+                    "priority": t["priority"],
+                    "assignable": t["assignable"],
+                }
+                for t in wave
+            ]
             for wave in waves
         ]
         return result
@@ -844,6 +945,25 @@ class OrchestrationService:
             self._sync_plan_readiness(conn, plan_row["id"], now_text)
             task_row = self._require_task(conn, task_id)
             if task_row["status"] not in {TaskStatus.READY.value, TaskStatus.ASSIGNED.value}:
+                if task_row["status"] == TaskStatus.PROPOSED.value:
+                    unmet_proposed = conn.execute(
+                        """SELECT td.depends_on_task_id
+                           FROM task_dependencies td
+                           JOIN orchestration_tasks up ON up.id = td.depends_on_task_id
+                           WHERE td.task_id = ? AND up.status != 'completed'""",
+                        (task_id,),
+                    ).fetchall()
+                    if unmet_proposed:
+                        deps_text = ", ".join(r["depends_on_task_id"] for r in unmet_proposed)
+                        raise ConflictError(
+                            f"task {task_id!r} is in state {task_row['status']!r} and cannot be assigned; "
+                            f"incomplete dependencies: {deps_text}"
+                        )
+                    if plan_row["status"] != PlanStatus.ACTIVE.value:
+                        raise ConflictError(
+                            f"task {task_id!r} is in state {task_row['status']!r} and cannot be assigned; "
+                            f"activate execution plan {plan_row['id']!r} first"
+                        )
                 raise ConflictError(
                     f"task {task_id!r} is in state {task_row['status']!r} and cannot be assigned"
                 )
@@ -1051,9 +1171,11 @@ class OrchestrationService:
                     "tasks": [
                         {
                             "task_id": item["task_id"],
+                            "task_key": item.get("task_key"),
                             "title": item["title"],
                             "status": item["status"],
                             "priority": item["priority"],
+                            "assignable": item.get("assignable", False),
                             "recommended_agent": recommendations.get(item["task_id"]),
                         }
                         for item in wave

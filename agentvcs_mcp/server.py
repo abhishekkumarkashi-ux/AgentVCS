@@ -182,7 +182,7 @@ def create_server(
         mark_read: bool = True,
         limit: int = 100,
     ) -> dict[str, Any]:
-        """Retrieve this agent's notices and recent addressed coordination events."""
+        """Retrieve active-claim notices and recent addressed events; check get_ledger for all declared contracts."""
         def read_inbox():
             notices = api.request(
                 "GET",
