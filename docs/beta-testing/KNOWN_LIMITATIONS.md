@@ -1,6 +1,6 @@
 # AgentVCS External Beta — Known Limitations
 
-This document lists verified constraints, distribution gaps, client coverage boundaries, and behavioral nuances observed on AgentVCS `v0.1.0` and the current `main` branch (`219968f`).
+This document lists verified constraints, distribution gaps, client coverage boundaries, and behavioral nuances observed on AgentVCS `v0.1.0` (`219968f`) and the current `main` branch (`3018c58`).
 
 ---
 
@@ -9,7 +9,7 @@ This document lists verified constraints, distribution gaps, client coverage bou
 1. **No PyPI Package or Uploaded GitHub Release Binaries Yet (`v0.1.0`):**
    - `agentvcs` is not published on PyPI (`https://pypi.org/pypi/agentvcs/json` returns HTTP `404`).
    - GitHub Release `v0.1.0` currently contains automatic source archives only and has **zero attached `.whl` or `.tar.gz` assets**.
-   - **Impact:** Installation instructions referencing `pip install dist\agentvcs-0.1.0-py3-none-any.whl` only work after cloning the source and running `python -m build`. External testers without a local checkout must install via `pip install "git+https://github.com/abhishekkumarkashi-ux/AgentVCS.git@v0.1.0"`.
+   - **Impact:** Installation instructions referencing `pip install dist\agentvcs-0.1.0-py3-none-any.whl` only work after cloning the source and running `python -m build`. Moreover, `demo/beta_scenario.py`, `docs/beta-testing/`, and deterministic task-ordering fixes live on `main` (`3018c58`) rather than tagged `@v0.1.0`; external beta testers without a local checkout should install via `pip install "git+https://github.com/abhishekkumarkashi-ux/AgentVCS.git@main"` until a new release tag is published.
 2. **Templates, Compose Files, and Task Manager Frontend Are Not Packaged in the Wheel:**
    - `pyproject.toml` packages `server*`, `cli*`, `agentvcs_mcp*`, `web*`, `action*`, and `demo*`, plus SQL/HTML/CSS/JS assets under `server/storage/` and `web/`.
    - `templates/mcp/`, `templates/config.yml.tmpl`, `.env.example`, `compose.yaml`, `compose.prod.yaml`, and `demo/phase9_task_manager/frontend/` are not shipped inside the wheel. Users installing solely via `pip install git+...` should use inline MCP configs from [GETTING_STARTED.md](GETTING_STARTED.md) or clone the `v0.1.0` tag for Docker Compose / templates.
