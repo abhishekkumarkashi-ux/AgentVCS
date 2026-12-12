@@ -48,6 +48,7 @@ Optional environment variables:
 - `AGENTVCS_DISABLE_DOCS`: Set `true` in production to disable `/docs`, `/redoc`, and `/openapi.json`.
 - `AGENTVCS_MAX_SSE_CONNECTIONS`: Maximum concurrent `/stream` SSE clients (default `100`).
 - `AGENTVCS_DB_POOL_MIN_SIZE` / `AGENTVCS_DB_POOL_MAX_SIZE` / `AGENTVCS_DB_POOL_TIMEOUT`: Optional PostgreSQL `psycopg_pool` sizing and wait timeout in seconds (defaults: `1`, `20`, `5.0`).
+- `AGENTVCS_HTTP_TIMEOUT`: Optional CLI / MCP HTTP client read timeout in seconds (default `30.0`s; long-running MCP `submit_task_for_review` validation calls allow up to `90.0`s).
 
 ## Docker Production Deployment
 

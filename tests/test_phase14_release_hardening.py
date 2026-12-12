@@ -15,6 +15,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
+from cli.client import LedgerClient
 from server.config import database_diagnostics
 from server.main import create_app
 from server.models.schemas import AgentCreate, ClaimCreate
@@ -371,3 +372,20 @@ def test_live_postgres_readiness_diagnostics_and_pool_exhaustion(monkeypatch: py
         )
         assert recovered.status_code == 200
         assert client.get("/readyz").status_code == 200
+
+
+def test_ledger_client_timeout_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGENTVCS_HTTP_TIMEOUT", raising=False)
+    default_client = LedgerClient("http://127.0.0.1:8000", "tok-test")
+    try:
+        assert default_client._client.timeout.read == 30.0
+        assert default_client._client.timeout.connect == 5.0
+    finally:
+        default_client.close()
+
+    monkeypatch.setenv("AGENTVCS_HTTP_TIMEOUT", "45.0")
+    env_client = LedgerClient("http://127.0.0.1:8000", "tok-test")
+    try:
+        assert env_client._client.timeout.read == 45.0
+    finally:
+        env_client.close()

@@ -22,18 +22,24 @@ class LedgerClient:
         *,
         transport: httpx.BaseTransport | None = None,
         client_tag: str = "cli",
+        timeout: float | None = None,
     ) -> None:
         self.base_url = (base_url or os.environ.get("AGENTVCS_SERVER_URL", "http://127.0.0.1:8000")).rstrip("/")
         self.token = token or os.environ.get("AGENTVCS_TOKEN")
         if not self.token:
             raise LedgerClientError("set AGENTVCS_TOKEN to the bearer token issued during avcs init")
+        resolved_timeout = (
+            timeout
+            if timeout is not None
+            else float(os.environ.get("AGENTVCS_HTTP_TIMEOUT", "30.0"))
+        )
         self._client = httpx.Client(
             base_url=self.base_url,
             headers={
                 "Authorization": f"Bearer {self.token}",
                 "X-AgentVCS-Client": client_tag,
             },
-            timeout=10.0,
+            timeout=httpx.Timeout(max(1.0, resolved_timeout), connect=5.0),
             transport=transport,
         )
 
