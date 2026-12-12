@@ -11,6 +11,10 @@ AgentVCS resolves SQLite storage in strict priority order:
 
 Run `avcs db info` to inspect the active database path and flag `configuration_conflict: true` if both `AGENTVCS_DATABASE_PATH` and `AGENTVCS_DATABASE_URL` point to different locations.
 
+`avcs admin recover-token --confirm` requires an explicit `--database` argument.
+Recovery operates directly on that database; `AGENTVCS_SERVER_URL` does not select
+or connect it to a remote server.
+
 ## Environment Variables
 
 | Variable | Component | Default | Description |

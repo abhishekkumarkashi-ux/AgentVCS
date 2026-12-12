@@ -148,6 +148,20 @@ def test_local_admin_token_recovery_preserves_state_and_requires_existing_db(tmp
     assert missing_result.exit_code != 0
     assert not missing_db.exists()
 
+    implicit_db = tmp_path / "implicit-recover.db"
+    implicit_repo = SQLiteRepository(implicit_db)
+    implicit_service = CoreService(implicit_repo)
+    implicit_admin, implicit_token, _ = implicit_service.initialize("implicit-proj", "ImplicitAdmin")
+    implicit_repo.close()
+    implicit_result = runner.invoke(
+        app,
+        ["admin", "recover-token", "--confirm"],
+        env={"AGENTVCS_DATABASE_PATH": str(implicit_db)},
+    )
+    assert implicit_result.exit_code != 0
+    assert "requires an explicit --database target" in implicit_result.output
+    assert CoreService(SQLiteRepository(implicit_db)).authenticate(implicit_token)["id"] == implicit_admin["id"]
+
     database = tmp_path / "recover.db"
     repo = SQLiteRepository(database)
     service = CoreService(repo)

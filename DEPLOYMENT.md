@@ -21,6 +21,14 @@ Inspect the effective path without creating a database or exposing secrets:
 avcs db info
 ```
 
+`avcs admin recover-token --confirm` requires an explicit `--database` path. Run
+recovery in the environment that can access the intended database, after verifying
+the path with `avcs db info`; a Windows local database is separate from the Fly.io
+volume. Do not point a local command at a guessed production path. On Fly.io, use
+`flyctl ssh console --app agentvcs --command "avcs db info"` only while the machine
+is already started to inspect its database configuration. Recovery itself changes
+token records and must be separately approved and backed up first.
+
 If both `AGENTVCS_DATABASE_PATH` and `AGENTVCS_DATABASE_URL` are set to different targets, `avcs db info` flags `configuration_conflict: true` so you do not accidentally read or initialize a separate database.
 
 ## Local Development Setup

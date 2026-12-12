@@ -45,8 +45,12 @@ The server resolves SQLite in order: `AGENTVCS_DATABASE_PATH` (used by Docker at
 `/data/agentvcs.db`), then `AGENTVCS_DATABASE_URL` (default `sqlite:///./agentvcs.db`),
 normalized to an absolute path. Run `avcs db info` to inspect the resolved path and
 detect conflicting environment settings without creating a database or exposing secrets.
-If the administrator token is lost, use the trusted local recovery command
-`avcs admin recover-token --confirm` against the configured SQLite database.
+If the administrator token is lost, recovery must run where the target database is
+available. For a local database, pass its exact path, for example
+`avcs admin recover-token --database .\agentvcs.db --confirm`. `--confirm` now
+requires an explicit `--database` so an environment default cannot silently select
+the wrong database. A locally generated token is not accepted by a remote server
+unless it was recorded in that server's database.
 
 For static analysis, configure a server-owned checkout root and place each project's
 checkout directly under its project ID (for example
