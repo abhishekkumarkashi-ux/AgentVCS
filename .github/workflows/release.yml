@@ -57,7 +57,7 @@ jobs:
           /tmp/wheel-test-venv/bin/avcs --version
           /tmp/wheel-test-venv/bin/avcs-mcp --version
           (cd /tmp && /tmp/wheel-test-venv/bin/avcs db info --database /tmp/wheel-smoke.db)
-          (cd /tmp && /tmp/wheel-test-venv/bin/python -c "from fastapi.testclient import TestClient; from server.main import create_app; app = create_app(':memory:'); client = TestClient(app); r = client.get('/readyz'); assert r.status_code == 200, r.text")
+          (cd /tmp && /tmp/wheel-test-venv/bin/python -c "import os, tempfile; from fastapi.testclient import TestClient; from server.main import create_app; d = tempfile.mkdtemp(); app = create_app(os.path.join(d, 'smoke.db')); client = TestClient(app); r = client.get('/readyz'); assert r.status_code == 200, r.text")
       - name: Build Docker image
         run: docker build -t "agentvcs:${{ inputs.release_tag }}" .
       - name: Upload release candidate artifacts (no automatic publish)
