@@ -840,6 +840,11 @@ def doctor_cmd(
         db_info = database_diagnostics(database)
         if db_info["configuration_conflict"]:
             issues.append("database configuration conflict between AGENTVCS_DATABASE_PATH and AGENTVCS_DATABASE_URL")
+        if db_info.get("backend") == "postgresql":
+            if db_info.get("postgres_driver_available") is False:
+                issues.append("PostgreSQL backend configured but psycopg driver is not installed")
+            elif strict and db_info.get("postgres_reachable") is False:
+                issues.append("configured PostgreSQL database is unreachable")
     except ValueError as error:
         db_info = {"error": str(error)}
         issues.append(f"invalid database configuration: {error}")

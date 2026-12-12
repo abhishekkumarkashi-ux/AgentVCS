@@ -1,5 +1,6 @@
 """FastAPI application factory and ASGI entry point."""
 
+from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
@@ -34,10 +35,19 @@ def _env_flag(name: str) -> bool:
 def create_app(database: str | None = None) -> FastAPI:
     repository = create_repository(database)
     disable_docs = _env_flag("AGENTVCS_DISABLE_DOCS")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            repository.close()
+
     application = FastAPI(
         title="AgentVCS",
         description="A shared claims ledger and enforcement layer for AI coding agents.",
         version=__version__,
+        lifespan=lifespan,
         docs_url=None if disable_docs else "/docs",
         redoc_url=None if disable_docs else "/redoc",
         openapi_url=None if disable_docs else "/openapi.json",

@@ -111,6 +111,8 @@ def database_diagnostics(database_override: str | None = None) -> dict[str, Any]
     size_bytes: int | None = None
     journal_mode: str | None = None
     migrations: list[str] = []
+    postgres_driver_available: bool | None = None
+    postgres_reachable: bool | None = None
     if backend == "sqlite" and resolved_target != ":memory:":
         db_file = Path(resolved_target)
         exists = db_file.is_file()
@@ -134,6 +136,29 @@ def database_diagnostics(database_override: str | None = None) -> dict[str, Any]
                     conn.close()
             except sqlite3.Error:
                 journal_mode = "unavailable"
+    elif backend == "postgresql":
+        try:
+            import psycopg  # type: ignore[import-untyped]
+
+            postgres_driver_available = True
+            try:
+                with psycopg.connect(resolved_target, connect_timeout=1) as pg_conn:
+                    has_mig = pg_conn.execute(
+                        "SELECT to_regclass('public.schema_migrations')"
+                    ).fetchone()
+                    postgres_reachable = True
+                    if has_mig and has_mig[0]:
+                        exists = True
+                        migrations = [
+                            row[0]
+                            for row in pg_conn.execute(
+                                "SELECT version FROM schema_migrations ORDER BY version"
+                            ).fetchall()
+                        ]
+            except Exception:
+                postgres_reachable = False
+        except ImportError:
+            postgres_driver_available = False
 
     return {
         "backend": backend,
@@ -147,6 +172,8 @@ def database_diagnostics(database_override: str | None = None) -> dict[str, Any]
         "size_bytes": size_bytes,
         "journal_mode": journal_mode,
         "applied_migrations": migrations,
+        "postgres_driver_available": postgres_driver_available,
+        "postgres_reachable": postgres_reachable,
         "server_url": sanitize_url(os.environ.get("AGENTVCS_SERVER_URL", "http://127.0.0.1:8000")),
         "repositories_root_configured": bool(os.environ.get("AGENTVCS_REPOSITORIES_ROOT")),
     }

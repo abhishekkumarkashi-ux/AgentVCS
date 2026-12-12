@@ -118,12 +118,19 @@ class MetricsRegistry:
 
 
 def check_readiness(repository: Repository) -> tuple[bool, dict[str, str]]:
+    dialect = getattr(repository, "dialect", "sqlite")
     try:
         with repository.read() as connection:
             connection.execute("SELECT 1").fetchone()
-            migrations_table = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
-            ).fetchone()
+            if dialect == "postgresql":
+                row = connection.execute(
+                    "SELECT to_regclass('public.schema_migrations') AS table_name"
+                ).fetchone()
+                migrations_table = row["table_name"] if row is not None else None
+            else:
+                migrations_table = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+                ).fetchone()
             if migrations_table is None:
                 return False, {"status": "not_ready", "database": "uninitialized"}
         return True, {"status": "ready", "database": "ok"}
