@@ -1,0 +1,14 @@
+{$AGENTVCS_DOMAIN:localhost} {
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	reverse_proxy /stream agentvcs:8000 {
+		flush_interval -1
+	}
+
+	reverse_proxy agentvcs:8000
+}

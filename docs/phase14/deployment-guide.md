@@ -40,7 +40,18 @@ avcs db info
 avcs doctor --strict
 ```
 
-## 2. Hardened Docker Compose Deployment
+## 2. Production PostgreSQL + HTTPS Reverse-Proxy Compose (`compose.prod.yaml`)
+
+For multi-process or remote TLS deployments, `compose.prod.yaml` starts PostgreSQL 16 on an internal-only Docker network, builds AgentVCS with `AGENTVCS_EXTRAS="[postgres]"` and `AGENTVCS_ENV=production` (docs disabled, strict startup config validation, `600 req/min` rate limiter enabled), and terminates HTTPS via `caddy:2-alpine` (`deploy/Caddyfile`, supporting SSE `/stream` unbuffered proxying):
+
+```powershell
+$env:POSTGRES_PASSWORD = "<strong-generated-password>"
+$env:AGENTVCS_DOMAIN = "agentvcs.example.com"  # or "localhost" for local self-signed HTTPS
+docker compose -f compose.prod.yaml up --build -d
+docker compose -f compose.prod.yaml exec agentvcs avcs init --project-name prod-team --human-name LeadAdmin
+```
+
+## 3. Hardened Single-Host Docker Compose (`compose.yaml`)
 
 `compose.yaml` binds loopback `127.0.0.1:8000`, mounts persistent `agentvcs-data:/data`, drops all Linux capabilities (`cap_drop: [ALL]`), enables `read_only: true`, uses UID/GID `10001`, and checks `GET /readyz`.
 

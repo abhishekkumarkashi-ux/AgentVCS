@@ -13,9 +13,11 @@ RUN apt-get update \
     && chown -R agentvcs:agentvcs /app /data \
     && chmod 700 /data
 
+ARG AGENTVCS_EXTRAS=""
+
 WORKDIR /app
 COPY --chown=agentvcs:agentvcs . .
-RUN python -m pip install --no-cache-dir .
+RUN python -m pip install --no-cache-dir ".${AGENTVCS_EXTRAS}"
 
 USER 10001:10001
 EXPOSE 8000

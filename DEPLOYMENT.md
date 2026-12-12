@@ -42,13 +42,27 @@ avcs login
 
 Optional environment variables:
 
+- `AGENTVCS_ENV`: Startup profile (`development` default, `testing`, or `production`). When set to `production`, `load_and_validate_config()` forbids `:memory:` SQLite, weak/placeholder PostgreSQL passwords, wildcard `*` CORS origins, short webhook secrets (`< 16` chars), and conflicting database variables, while defaulting `AGENTVCS_DISABLE_DOCS=true` and `AGENTVCS_RATE_LIMIT_PER_MINUTE=600`.
 - `AGENTVCS_REPOSITORIES_ROOT`: Directory containing operator-managed project checkouts as direct children named `<project_id>`.
 - `AGENTVCS_GITHUB_WEBHOOK_SECRET`: High-entropy HMAC secret for `POST /webhooks/github`.
-- `AGENTVCS_LOG_LEVEL`: `INFO` (default), `WARNING`, `ERROR`, `DEBUG`.
-- `AGENTVCS_DISABLE_DOCS`: Set `true` in production to disable `/docs`, `/redoc`, and `/openapi.json`.
+- `AGENTVCS_LOG_LEVEL`: `INFO` (default; `WARNING` in `testing`), `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`.
+- `AGENTVCS_DISABLE_DOCS`: `true` disables `/docs`, `/redoc`, and `/openapi.json` (default `true` in `production`, `false` in `development`/`testing`).
+- `AGENTVCS_RATE_LIMIT_PER_MINUTE`: Bounded sliding-window per-client request limit returning HTTP `429` (`0` default in `development`/`testing`, `600` in `production`; `/healthz` and `/readyz` bypass limits).
+- `AGENTVCS_ALLOWED_ORIGINS`: Comma-separated explicit HTTP(S) CORS origins (`*` rejected in `production`; omitted by default).
 - `AGENTVCS_MAX_SSE_CONNECTIONS`: Maximum concurrent `/stream` SSE clients (default `100`).
 - `AGENTVCS_DB_POOL_MIN_SIZE` / `AGENTVCS_DB_POOL_MAX_SIZE` / `AGENTVCS_DB_POOL_TIMEOUT`: Optional PostgreSQL `psycopg_pool` sizing and wait timeout in seconds (defaults: `1`, `20`, `5.0`).
 - `AGENTVCS_HTTP_TIMEOUT`: Optional CLI / MCP HTTP client read timeout in seconds (default `30.0`s; long-running MCP `submit_task_for_review` validation calls allow up to `90.0`s).
+
+## Production PostgreSQL + HTTPS Reverse Proxy Deployment (`compose.prod.yaml`)
+
+For shared multi-agent production teams, `compose.prod.yaml` provisions PostgreSQL 16 on an internal Docker network, builds the AgentVCS image with `AGENTVCS_EXTRAS="[postgres]"` (`AGENTVCS_ENV=production`), and terminates TLS in front of the API using `caddy:2-alpine` ([`deploy/Caddyfile`](deploy/Caddyfile)):
+
+```powershell
+$env:POSTGRES_PASSWORD = "<strong-generated-password>"
+$env:AGENTVCS_DOMAIN = "agentvcs.example.com"  # or "localhost" for local TLS testing
+docker compose -f compose.prod.yaml up --build -d
+docker compose -f compose.prod.yaml exec agentvcs avcs init --project-name prod-team --human-name ProdAdmin
+```
 
 ## Docker Production Deployment
 

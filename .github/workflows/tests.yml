@@ -96,7 +96,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate Compose configuration
-        run: docker compose config -q
+        run: |
+          docker compose config -q
+          POSTGRES_PASSWORD=ci-syntax-only docker compose -f compose.prod.yaml config -q
       - name: Build Docker image
         run: docker build -t agentvcs:ci .
       - name: Smoke test container startup, health, and readiness

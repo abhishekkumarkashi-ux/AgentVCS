@@ -26,4 +26,5 @@ This document summarizes the internal production security audit conducted for Ph
 ## Operational Boundaries (Explicitly Scoped)
 
 - File claims and Git hooks coordinate cooperating MCP/CLI/Git clients only; AgentVCS does not provide OS kernel sandboxing against uncooperative processes writing directly to disk.
-- No built-in TLS termination or per-IP HTTP rate limiting; use TLS and network/reverse-proxy access controls outside loopback interfaces.
+- **CORS, Rate Limiting & Startup Guard (`server/config.py`, `server/main.py`, `server/observability.py`):** `load_and_validate_config()` enforces explicit non-wildcard CORS origins, `>= 16`-char GitHub webhook secrets, non-`:memory:` storage, strong non-placeholder PostgreSQL passwords, and disabled OpenAPI docs (`AGENTVCS_DISABLE_DOCS=true`) when `AGENTVCS_ENV=production`; `SlidingWindowRateLimiter` provides bounded per-client throttling (`429` + `Retry-After`) while keeping `/healthz` and `/readyz` unthrottled.
+- **No Built-In Multi-Node Distributed Rate Limiter:** The in-process sliding-window rate limiter applies per ASGI process; multi-replica deployments should also enforce rate limits at the reverse proxy (`caddy` / WAF).

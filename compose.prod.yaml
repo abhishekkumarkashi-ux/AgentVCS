@@ -1,0 +1,97 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agentvcs}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting production compose}
+      POSTGRES_DB: ${POSTGRES_DB:-agentvcs}
+    volumes:
+      - agentvcs-pg-data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-agentvcs} -d $${POSTGRES_DB:-agentvcs}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  agentvcs:
+    build:
+      context: .
+      args:
+        AGENTVCS_EXTRAS: "[postgres]"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      AGENTVCS_ENV: production
+      AGENTVCS_DATABASE_URL: postgresql://${POSTGRES_USER:-agentvcs}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting production compose}@postgres:5432/${POSTGRES_DB:-agentvcs}
+      AGENTVCS_DISABLE_DOCS: ${AGENTVCS_DISABLE_DOCS:-true}
+      AGENTVCS_LOG_LEVEL: ${AGENTVCS_LOG_LEVEL:-INFO}
+      AGENTVCS_RATE_LIMIT_PER_MINUTE: ${AGENTVCS_RATE_LIMIT_PER_MINUTE:-600}
+      AGENTVCS_MAX_SSE_CONNECTIONS: ${AGENTVCS_MAX_SSE_CONNECTIONS:-100}
+      AGENTVCS_DB_POOL_MIN_SIZE: ${AGENTVCS_DB_POOL_MIN_SIZE:-2}
+      AGENTVCS_DB_POOL_MAX_SIZE: ${AGENTVCS_DB_POOL_MAX_SIZE:-20}
+      AGENTVCS_DB_POOL_TIMEOUT: ${AGENTVCS_DB_POOL_TIMEOUT:-5.0}
+      AGENTVCS_ALLOWED_ORIGINS: ${AGENTVCS_ALLOWED_ORIGINS:-}
+      AGENTVCS_GITHUB_WEBHOOK_SECRET: ${AGENTVCS_GITHUB_WEBHOOK_SECRET:-}
+    networks:
+      - backend
+      - proxy
+    restart: unless-stopped
+    stop_grace_period: 15s
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      agentvcs:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      AGENTVCS_DOMAIN: ${AGENTVCS_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - proxy
+    restart: unless-stopped
+
+networks:
+  backend:
+    internal: true
+  proxy:
+
+volumes:
+  agentvcs-pg-data:
+  caddy-data:
+  caddy-config:
