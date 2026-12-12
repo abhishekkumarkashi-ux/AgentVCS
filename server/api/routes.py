@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -141,6 +141,11 @@ def raise_http_error(error: AgentVCSError) -> None:
 @router.get("/healthz")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.get("/", include_in_schema=False)
+def public_home() -> RedirectResponse:
+    return RedirectResponse(url="/dashboard", status_code=status.HTTP_302_FOUND)
 
 
 @router.get("/readyz")

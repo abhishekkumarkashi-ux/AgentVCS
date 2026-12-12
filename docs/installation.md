@@ -139,7 +139,7 @@ docker compose up --build -d
 docker compose ps
 ```
 
-`compose.yaml` binds `127.0.0.1:8000:8000`, mounts persistent volume `agentvcs-data` at `/data`, sets `AGENTVCS_DATABASE_PATH=/data/agentvcs.db`, runs as UID/GID `10001`, drops all Linux capabilities, enables `read_only: true` with `/tmp` `tmpfs`, and probes `/readyz`.
+`compose.yaml` binds `127.0.0.1:8000:8080` (host port `8000` to container port `8080`), mounts persistent volume `agentvcs-data` at `/data`, sets `AGENTVCS_DATABASE_PATH=/data/agentvcs.db`, runs as UID/GID `10001`, drops all Linux capabilities, enables `read_only: true` with `/tmp` `tmpfs`, and probes `/readyz` on container port `8080`.
 
 ### 2. Initialize the container database
 

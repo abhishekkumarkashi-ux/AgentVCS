@@ -79,7 +79,7 @@ The provided `Dockerfile` and `compose.yaml` run AgentVCS as non-root UID/GID `1
 - Immutable root filesystem (`read_only: true`) and ephemeral `/tmp` `tmpfs`
 - `cap_drop: [ALL]` and `no-new-privileges:true`
 - Persistent named volume `agentvcs-data` mounted at `/data` (`AGENTVCS_DATABASE_PATH=/data/agentvcs.db`)
-- Loopback port binding (`127.0.0.1:8000:8000`) — place behind TLS / reverse proxy / Tailscale before remote exposure
+- Loopback port binding (`127.0.0.1:8000:8080`) — place behind TLS / reverse proxy / Tailscale before remote exposure
 - Readiness-backed health check (`GET /readyz`) and graceful shutdown (`--timeout-graceful-shutdown 15`)
 
 ### 1. Start the container
@@ -88,6 +88,10 @@ The provided `Dockerfile` and `compose.yaml` run AgentVCS as non-root UID/GID `1
 docker compose up --build -d
 docker compose ps
 ```
+
+The local Compose port maps host `127.0.0.1:8000` to the container's port `8080`.
+The Fly image and service use container port `8080`; health checks must probe that
+container port even when the host-side development URL is `http://127.0.0.1:8000`.
 
 ### 2. Initialize the shared Docker database (one-time)
 
@@ -114,6 +118,7 @@ avcs login
 
 | Endpoint / Command | Auth | Purpose |
 |---|---|---|
+| `GET /` | Public | Redirects to `/dashboard` (HTTP 302) |
 | `GET /healthz` | Public | Process liveness (`{"status":"ok"}`) |
 | `GET /readyz` | Public | SQLite / PostgreSQL connectivity & `schema_migrations` check (`200 ready` / `503 not_ready`) |
 | `GET /metrics` | Admin Bearer | Operational counters, latency stats, active claims/agents, SSE count, DB availability |
@@ -126,3 +131,34 @@ avcs login
 - `.github/workflows/tests.yml`: Runs on `push` and `pull_request` with `contents: read` permission. Installs editable `.[dev]` on Python 3.12, runs `pip check`, `compileall`, CLI version smoke checks, template JSON/YAML checks, `node --check web/static/dashboard.js` and `demo/phase12_dashboard_check.mjs`, Task Manager frontend tests/build, root/sample/Task Manager pytest suites, benchmark smoke test, live PostgreSQL 16 service verification (`postgres-verify`), and Docker Compose/image build + `/healthz` + `/readyz` smoke checks.
 - `.github/workflows/agentvcs-verify.yml`: Reusable PR verification workflow (`avcs verify --mode all`). Fork PRs do not receive repository secrets; `pull_request_target` is intentionally avoided.
 - `.github/workflows/release.yml`: Manual `workflow_dispatch` release-candidate build, PostgreSQL/SQLite wheel content verification, clean-venv import & `/readyz` check, `SHA256SUMS.txt`, and Docker build. Does **not** automatically publish releases.
+
+## Fly.io deployment and rollback
+
+The production Fly app is `agentvcs` in region `iad`, configured by [`fly.toml`](fly.toml).
+The public URLs are `https://agentvcs.fly.dev/` and
+`https://agentvcs.fly.dev/dashboard`; liveness and readiness are at `/healthz` and
+`/readyz`. The image listens on port `8080`, mounts the persistent `data` volume at
+`/data`, and uses `/readyz` as its service check. Production uses SQLite at
+`/data/agentvcs.db`; do not initialize a second database or change the attached
+volume as part of a code deployment.
+
+Only an explicitly approved operator should deploy production. Before deployment,
+review the exact commit and `fly.toml`, verify an off-volume backup, then run:
+
+```powershell
+flyctl config validate --config fly.toml
+flyctl deploy --app agentvcs --config fly.toml
+```
+
+After deployment, verify `/healthz`, `/readyz`, `/dashboard`, CLI authentication,
+dashboard authentication, and live updates. Fly image rollback redeploys an older
+image; it does not undo database migrations, secrets, or current `fly.toml` settings.
+List release images, choose the last known-good image, and deploy that exact image:
+
+```powershell
+flyctl releases --app agentvcs --image
+flyctl deploy --app agentvcs --image <last-known-good-image-reference>
+```
+
+Do not run a rollback image against a schema it cannot read. Review schema changes
+and current app configuration separately. See [Fly's rollback guide](https://fly.io/docs/blueprints/rollback-guide/).

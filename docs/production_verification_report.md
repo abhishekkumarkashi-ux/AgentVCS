@@ -33,12 +33,37 @@
 - One active administrator token was reported during verification. Token material was not included in this report.
 - Dashboard authentication and live updates succeeded after restart.
 
-## Repository verification
+## Current branch verification
 
-- Full repository pytest suite: **168 passed, 3 skipped**, with one Starlette deprecation warning (Python 3.12; 213.51 seconds).
-- The Dockerfile, Fly configuration, and CI Docker port mapping were reviewed against the deployed port and readiness path. Docker image build and container smoke checks had passed during deployment verification.
-- This report records production verification; it does not claim that every separate CI job (frontend, sample applications, PostgreSQL service, or benchmark) was run in this baseline pass.
-- No production deployment or Git push was performed as part of this baseline preparation.
+- Full repository pytest suite: **169 passed, 3 skipped, 0 failed** (Python 3.12; 193.30 seconds). One Starlette deprecation warning remains.
+- CI Python verify steps passed: `pip check`, compile/import/config checks, and CLI version checks.
+- Node 22 syntax checks passed. Frontend tests: **4 passed**; production build passed with Vite 6.4.6.
+- Sample application tests: **4 passed**. Phase 9 Task Manager backend tests: **2 passed**.
+- Benchmark smoke: **20 iterations, 2 warmups, 0 errors** (in-process only; not a production load test).
+- PostgreSQL 16 integration/scalability CI suite: **15 passed**.
+- Docker CI checks passed: both Compose configs validated, image built, the updated Caddyfile validated, and a disposable production-profile container returned health 200, readiness 200, root 302 to `/dashboard`, and dashboard 200.
+- Current npm audit: **0 vulnerabilities** after updating the Task Manager frontend to Vite `^6.4.6` and `@vitejs/plugin-react` `^4.7.0`. Python `pip-audit` found no known vulnerabilities in installed third-party dependencies; the editable local `agentvcs` package is not a PyPI package and is not covered by that database query.
+- No production deployment, database operation, or push was performed during this hardening pass.
+
+## Security and public-readiness findings
+
+- Authentication uses high-entropy URL-safe bearer tokens stored as SHA-256 hashes; token creation displays plaintext once. Administrator recovery operates directly on an explicit local database path and does not expose an HTTP reset route.
+- API handlers enforce authentication and project membership; MCP sessions bind the caller's identity and agent session. Error responses are generic, and structured request logs exclude authorization headers and exception text.
+- Production configuration disables OpenAPI docs by default, rejects wildcard CORS, enables rate limiting, uses Fly HTTPS and readiness checks, and runs the container as UID/GID `10001` with a read-only root filesystem and dropped capabilities in Compose.
+- **Medium availability risk:** production remains one 256 MB machine with `min_machines_running = 0`; cold starts, memory pressure, and deploy/restart downtime remain possible. The rate limiter is in-process and is not shared across multiple machines.
+- **Medium recovery risk:** an off-volume backup process is now documented, but no new off-volume backup was produced. The verified backup remains on the production volume. Use encrypted, access-controlled storage; external-provider upload still requires explicit approval.
+- **Low reproducibility risk:** Python dependencies use lower-bound ranges and the Docker base image uses the moving `python:3.12-slim` tag. A lock or constraints file and pinned base-image digest would make future rebuilds reproducible.
+- **Public release blocker:** the repository's existing known-limitations note says there is no `LICENSE` file. The owner must choose a license before external redistribution; this review did not invent or add one.
+- AgentVCS claims coordinate cooperating clients; they do not prevent uncooperative processes from writing files directly. The included two-agent MCP demo is scripted and human-supervised, not an unattended autonomous-agent benchmark.
+
+The earlier baseline run at commit `4f19017` recorded **168 passed, 3 skipped**. During this hardening pass, an initial full-suite attempt also found a Linux/Windows `node_modules` mismatch and a non-reproducible Phase 13 review conflict. Platform-native frontend dependencies were restored; both affected tests passed individually, and the final complete suite passed.
+
+## Public readiness hardening work
+
+- The local application code now defines `GET /` as a fixed HTTP 302 redirect to `/dashboard`; a regression test checks the redirect, destination, dashboard, liveness, and readiness routes.
+- This code change has not been deployed to Fly.io. The deployed production release may continue to return the previous root 404 until a separate approved deployment is completed. The dashboard and existing health routes had been verified independently.
+- The Fly SQLite backup command and off-volume download procedure are documented in `BACKUP_RESTORE.md`. No new production backup was created or copied off the volume during this work.
+- Container port references in local Compose, production Compose, and Caddy have been aligned with the Docker image's port `8080`.
 
 ## Remaining operational risks
 

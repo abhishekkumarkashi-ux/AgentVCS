@@ -207,6 +207,22 @@ async def _run_mcp_workflow(
         assert claim_b["ok"] and claim_b["result"]["status"] == "granted"
         claim_b_id = claim_b["result"]["claim_id"]
 
+        # 2a. Both independent agents renew their own time-bounded leases.
+        heartbeat_a = await _call_tool(
+            session_a,
+            "heartbeat",
+            {"claim_id": claim_a_id, "lease_seconds": 1800},
+        )
+        heartbeat_b = await _call_tool(
+            session_b,
+            "heartbeat",
+            {"claim_id": claim_b_id, "lease_seconds": 1800},
+        )
+        assert heartbeat_a["ok"] and heartbeat_a["result"]["status"] == "active"
+        assert heartbeat_b["ok"] and heartbeat_b["result"]["status"] == "active"
+        assert heartbeat_a["result"]["lease_expires_at"]
+        assert heartbeat_b["result"]["lease_expires_at"]
+
         # 3. Conflicting claim by Agent B on src/api.py is rejected
         conflict_b = await _call_tool(
             session_b,
@@ -315,6 +331,8 @@ async def _run_mcp_workflow(
 
         ledger_after = await _call_tool(session_a, "get_ledger")
         assert ledger_after["ok"] and ledger_after["result"]["claims"] == []
+        recent_events = ledger_after["result"]["recent_events"]
+        assert recent_events
 
         return {
             "simulation_mode": "scripted_mcp_stdio_sessions",
@@ -328,6 +346,8 @@ async def _run_mcp_workflow(
             "merge_forecast_status": forecast["result"]["status"],
             "merge_forecast_risk": forecast["result"]["risk_level"],
             "active_claims_after_release": len(ledger_after["result"]["claims"]),
+            "recent_event_count_after_release": len(recent_events),
+            "leases_renewed": bool(heartbeat_a["ok"] and heartbeat_b["ok"]),
         }
 
 

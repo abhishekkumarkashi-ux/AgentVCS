@@ -24,8 +24,9 @@ avcs doctor --strict
   - Verify `AGENTVCS_TOKEN` is set in the active shell/process without trailing whitespace or quotes, and has not been revoked (`avcs token list --human-id <id>`).
 - **Lost initial administrator token:**
   - Run the trusted local recovery command against the database:
-    - Host: `avcs admin recover-token --confirm`
-    - Docker: `docker compose exec agentvcs avcs admin recover-token --confirm`
+    - Host: `avcs admin recover-token --database <exact-local-db-path> --confirm`
+    - Docker: `docker compose exec agentvcs avcs admin recover-token --database /data/agentvcs.db --confirm`
+  - `--confirm` requires an explicit `--database`; a local database or `AGENTVCS_SERVER_URL` does not select the remote production database. Production recovery requires a separately approved, backed-up maintenance procedure.
   - Store the printed token immediately; it is shown once and revokes prior admin tokens by default.
 - **HTTP 403 `human is not a member of this project`:**
   - Grant membership with an admin token: `avcs project add-member --project-id <project-id> --human-id <human-id>` (or inspect current members via `avcs project members --project-id <project-id>`).

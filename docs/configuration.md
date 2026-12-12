@@ -15,6 +15,34 @@ Run `avcs db info` to inspect the active database path and flag `configuration_c
 Recovery operates directly on that database; `AGENTVCS_SERVER_URL` does not select
 or connect it to a remote server.
 
+## Production endpoints
+
+Production is hosted at <https://agentvcs.fly.dev/> and the dashboard is at
+<https://agentvcs.fly.dev/dashboard>. Once the root redirect is deployed,
+`GET /` returns HTTP 302 to `/dashboard`. `GET /healthz` is a liveness check and
+`GET /readyz` verifies database readiness. These health routes do not authenticate
+callers and should not be used to send credentials.
+
+The current Fly deployment profile sets `AGENTVCS_ENV=production`, disables
+OpenAPI docs by default, binds the service to container port `8080`, and mounts its
+SQLite volume at `/data` (`/data/agentvcs.db`). See [DEPLOYMENT.md](../DEPLOYMENT.md)
+for controlled deployment and rollback steps.
+
+## Administrator and agent authentication
+
+Set `AGENTVCS_SERVER_URL` to the server and provide `AGENTVCS_TOKEN` through the
+calling process environment. Run `avcs login` to verify the current identity. An
+administrator can provision a separate human for each developer or agent with
+`avcs human create --name <name>` and grant project access with
+`avcs project add-member --project-id <project-id> --human-id <human-id>`. Issue
+separate tokens; the CLI shows a token only once. Keep tokens out of `.avcs/config.yml`,
+source control, logs, and support reports. See [MCP_SETUP.md](../MCP_SETUP.md) and
+[the two-agent demonstration](multi-agent-demo.md) for isolated client setup.
+
+`avcs admin recover-token` changes the selected local database directly. It is not
+a remote password-reset command. Verify the exact database path and obtain approval
+before token recovery; for production, use an approved maintenance and backup plan.
+
 ## Environment Variables
 
 | Variable | Component | Default | Description |

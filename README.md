@@ -17,6 +17,18 @@ Phases 1–14 are implemented (current package version `0.1.0`):
 See the documentation index:
 [Getting Started](docs/getting-started.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [SECURITY.md](SECURITY.md) · [BACKUP_RESTORE.md](BACKUP_RESTORE.md) · [MCP_SETUP.md](MCP_SETUP.md) · [Multi-Agent Demo](docs/multi-agent-demo.md) · [Release Process](docs/release-process.md) · [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASE_NOTES.md](RELEASE_NOTES.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 
+## Public service URLs
+
+- Website: <https://agentvcs.fly.dev/>. The root route redirects to `/dashboard` after the root-redirect change is deployed.
+- Dashboard: <https://agentvcs.fly.dev/dashboard>.
+- Liveness: <https://agentvcs.fly.dev/healthz>.
+- Readiness: <https://agentvcs.fly.dev/readyz> (checks the configured database).
+
+The production app is served over HTTPS. The current production release must be
+updated separately before the new root redirect is live; see [deployment and
+rollback](DEPLOYMENT.md#flyio-deployment-and-rollback). Do not send bearer tokens
+to the public health endpoints.
+
 ## Requirements and installation
 
 Python `>=3.12,<3.13` is required (verified on Python `3.12.10`). SQLite is included with Python. Git `2.38` or newer is recommended for `git merge-tree --write-tree` merge analysis and required for Git verification/hooks.

@@ -6,6 +6,18 @@ from server.main import create_app
 from server.models.schemas import ProjectCreate
 
 
+def test_public_root_redirects_to_dashboard_and_health_checks_remain_available(tmp_path):
+    app = create_app(str(tmp_path / "root-redirect.db"))
+    client = TestClient(app, follow_redirects=False)
+
+    root = client.get("/")
+    assert root.status_code == 302
+    assert root.headers["location"] == "/dashboard"
+    assert client.get("/dashboard").status_code == 200
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/readyz").status_code == 200
+
+
 def test_rest_claim_lifecycle_and_authentication(tmp_path):
     app = create_app(str(tmp_path / "api.db"))
     service = app.state.service
