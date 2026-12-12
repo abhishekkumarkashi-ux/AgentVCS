@@ -31,6 +31,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,postgres,release]"
           python -m pip check
+      - name: Install Phase 9 task manager frontend dependencies
+        run: npm ci
+        working-directory: demo/phase9_task_manager/frontend
       - name: Compile and validate assets
         run: |
           python -m compileall -q server cli agentvcs_mcp web action demo tests
