@@ -35,6 +35,7 @@ services:
       - /tmp:rw,noexec,nosuid,size=64m
     environment:
       AGENTVCS_ENV: production
+      AGENTVCS_DATABASE_PATH: ""
       AGENTVCS_DATABASE_URL: postgresql://${POSTGRES_USER:-agentvcs}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting production compose}@postgres:5432/${POSTGRES_DB:-agentvcs}
       AGENTVCS_DISABLE_DOCS: ${AGENTVCS_DISABLE_DOCS:-true}
       AGENTVCS_LOG_LEVEL: ${AGENTVCS_LOG_LEVEL:-INFO}
