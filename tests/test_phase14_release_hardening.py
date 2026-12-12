@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from cli.client import LedgerClient
-from server.config import database_diagnostics
+from server.config import database_diagnostics, load_and_validate_config
 from server.main import create_app
 from server.models.schemas import AgentCreate, ClaimCreate
 from server.observability import check_readiness
@@ -389,3 +389,93 @@ def test_ledger_client_timeout_configuration(monkeypatch: pytest.MonkeyPatch) ->
         assert env_client._client.timeout.read == 45.0
     finally:
         env_client.close()
+
+
+def test_runtime_config_dev_test_production_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_file = tmp_path / "prod_cfg.db"
+    monkeypatch.delenv("AGENTVCS_DATABASE_PATH", raising=False)
+    monkeypatch.delenv("AGENTVCS_DATABASE_URL", raising=False)
+    monkeypatch.delenv("AGENTVCS_DISABLE_DOCS", raising=False)
+    monkeypatch.delenv("AGENTVCS_RATE_LIMIT_PER_MINUTE", raising=False)
+    monkeypatch.delenv("AGENTVCS_ALLOWED_ORIGINS", raising=False)
+    monkeypatch.delenv("AGENTVCS_GITHUB_WEBHOOK_SECRET", raising=False)
+
+    monkeypatch.setenv("AGENTVCS_ENV", "invalid-env")
+    with pytest.raises(ValueError, match="AGENTVCS_ENV"):
+        load_and_validate_config(str(db_file))
+
+    monkeypatch.setenv("AGENTVCS_ENV", "testing")
+    test_cfg = load_and_validate_config(":memory:")
+    assert test_cfg.log_level == "WARNING"
+    assert test_cfg.disable_docs is False
+    assert test_cfg.rate_limit_per_minute == 0
+
+    monkeypatch.setenv("AGENTVCS_ENV", "production")
+    with pytest.raises(ValueError, match=":memory:"):
+        load_and_validate_config(":memory:")
+
+    monkeypatch.setenv("AGENTVCS_DATABASE_URL", "postgresql://agentvcs:changeme@db:5432/agentvcs")
+    with pytest.raises(ValueError, match="strong non-placeholder password"):
+        load_and_validate_config()
+
+    monkeypatch.setenv("AGENTVCS_DATABASE_URL", "postgresql://agentvcs:Str0ng_Pr0d_P4ss_2026!@db:5432/agentvcs")
+    monkeypatch.setenv("AGENTVCS_ALLOWED_ORIGINS", "*")
+    with pytest.raises(ValueError, match="wildcard"):
+        load_and_validate_config()
+
+    monkeypatch.setenv("AGENTVCS_ALLOWED_ORIGINS", "https://dash.example.com")
+    monkeypatch.setenv("AGENTVCS_GITHUB_WEBHOOK_SECRET", "too-short")
+    with pytest.raises(ValueError, match="16 characters"):
+        load_and_validate_config()
+
+    monkeypatch.setenv("AGENTVCS_GITHUB_WEBHOOK_SECRET", "a-very-strong-webhook-secret-value")
+    prod_cfg = load_and_validate_config()
+    assert prod_cfg.env == "production"
+    assert prod_cfg.disable_docs is True
+    assert prod_cfg.rate_limit_per_minute == 600
+    assert prod_cfg.allowed_origins == ("https://dash.example.com",)
+
+
+def test_rate_limiting_cors_and_backup_retention(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_file = tmp_path / "rate.db"
+    monkeypatch.setenv("AGENTVCS_ENV", "testing")
+    monkeypatch.setenv("AGENTVCS_RATE_LIMIT_PER_MINUTE", "2")
+    monkeypatch.setenv("AGENTVCS_ALLOWED_ORIGINS", "https://ui.example.com")
+
+    app = create_app(str(db_file))
+    admin, _token, _proj = app.state.service.initialize("rl-proj", "Admin")
+    assert admin["is_admin"] == 1
+
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/readyz").status_code == 200
+        # Requests within limit succeed and carry explicit CORS origin
+        r1 = client.get("/auth/me", headers={"Origin": "https://ui.example.com"})
+        r2 = client.get("/auth/me", headers={"Origin": "https://ui.example.com"})
+        assert r1.status_code == 401
+        assert r2.status_code == 401
+        assert r1.headers.get("access-control-allow-origin") == "https://ui.example.com"
+        # 3rd request hits 429; /healthz & /readyz remain unthrottled
+        r3 = client.get("/auth/me")
+        assert r3.status_code == 429
+        assert r3.headers.get("retry-after") is not None
+        assert r3.json()["detail"] == "Rate limit exceeded"
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/readyz").status_code == 200
+
+    # Migration idempotency check
+    app2 = create_app(str(db_file))
+    app2.state.repository.initialize()
+    app2.state.repository.close()
+
+    # Backup retention keep>=1 enforcement and safe pruning
+    backup_dir = tmp_path / "backups"
+    b1 = create_sqlite_backup(db_file, backup_dir / "agentvcs-backup-20261212T000001Z.db")
+    b2 = create_sqlite_backup(db_file, backup_dir / "agentvcs-backup-20261212T000002Z.db")
+    b3 = create_sqlite_backup(db_file, backup_dir / "agentvcs-backup-20261212T000003Z.db", keep=2)
+    assert len(b3["pruned_backups"]) == 1
+    assert Path(b1["backup_path"]).exists() is False
+    assert Path(b2["backup_path"]).exists() is True
+    assert Path(b3["backup_path"]).exists() is True
+    with pytest.raises(ValueError, match="at least 1"):
+        create_sqlite_backup(db_file, backup_dir / "agentvcs-backup-20261212T000004Z.db", keep=0)

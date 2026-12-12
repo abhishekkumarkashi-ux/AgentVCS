@@ -729,6 +729,10 @@ def db_backup_cmd(
         str | None,
         typer.Option(help="Source SQLite database path; defaults to AGENTVCS_DATABASE_PATH/URL"),
     ] = None,
+    keep: Annotated[
+        int | None,
+        typer.Option(min=1, help="Optional number of newest timestamped backups to retain (>= 1)"),
+    ] = None,
 ) -> None:
     """Create and verify a consistent SQLite online backup."""
     try:
@@ -737,7 +741,7 @@ def db_backup_cmd(
             raise ValueError(
                 "SQLite online backup is only supported for SQLite databases; use pg_dump for PostgreSQL"
             )
-        report = create_sqlite_backup(source, output)
+        report = create_sqlite_backup(source, output, keep=keep)
     except (FileExistsError, FileNotFoundError, sqlite3.Error, ValueError, OSError) as error:
         _fail(error)
     typer.echo(json.dumps(report, indent=2))

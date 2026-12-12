@@ -72,10 +72,33 @@ def verify_sqlite_backup(backup_path: str | Path) -> dict[str, Any]:
     }
 
 
+def prune_sqlite_backups(backup_directory: str | Path, *, keep: int) -> list[str]:
+    """Delete oldest timestamped AgentVCS backups while always preserving at least `keep >= 1`."""
+    if keep < 1:
+        raise ValueError("keep must be at least 1 so at least one verified backup is always retained")
+    directory = Path(backup_directory).expanduser().resolve()
+    if not directory.is_dir():
+        return []
+    candidates = sorted(
+        (p for p in directory.glob("agentvcs-backup-*.db") if p.is_file() and not p.is_symlink()),
+        key=lambda p: (p.stat().st_mtime, p.name),
+        reverse=True,
+    )
+    removed: list[str] = []
+    for old_file in candidates[keep:]:
+        old_file.unlink(missing_ok=True)
+        removed.append(str(old_file))
+    return removed
+
+
 def create_sqlite_backup(
     source_database: str | Path,
     destination: str | Path | None = None,
+    *,
+    keep: int | None = None,
 ) -> dict[str, Any]:
+    if keep is not None and keep < 1:
+        raise ValueError("keep must be at least 1 so at least one verified backup is always retained")
     raw_source = Path(source_database).expanduser()
     _reject_symlink(raw_source, "source database")
     source = raw_source.resolve()
@@ -120,9 +143,11 @@ def create_sqlite_backup(
         raise
 
     verification = verify_sqlite_backup(target)
+    pruned = prune_sqlite_backups(target.parent, keep=keep) if keep is not None else []
     return {
         **verification,
         "source_database": str(source),
+        "pruned_backups": pruned,
     }
 
 
