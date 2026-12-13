@@ -54,5 +54,5 @@ pg_restore --clean --if-exists --dbname="$AGENTVCS_DATABASE_URL" agentvcs-backup
 Admin token recovery against PostgreSQL works via:
 
 ```bash
-avcs admin recover-token --confirm
+avcs admin recover-token --database "$AGENTVCS_DATABASE_URL" --confirm
 ```

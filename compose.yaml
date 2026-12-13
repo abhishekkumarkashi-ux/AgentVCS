@@ -14,7 +14,7 @@ services:
       AGENTVCS_DATABASE_PATH: /data/agentvcs.db
       AGENTVCS_LOG_LEVEL: ${AGENTVCS_LOG_LEVEL:-INFO}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8000:8080"
     volumes:
       - agentvcs-data:/data
     restart: unless-stopped
@@ -24,7 +24,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2)"
       interval: 30s
       timeout: 3s
       retries: 3

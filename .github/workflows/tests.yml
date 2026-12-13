@@ -103,7 +103,7 @@ jobs:
         run: docker build -t agentvcs:ci .
       - name: Smoke test container startup, health, and readiness
         run: |
-          docker run -d --name agentvcs-ci -p 127.0.0.1:8000:8000 agentvcs:ci
+          docker run -d --name agentvcs-ci -p 127.0.0.1:8000:8080 agentvcs:ci
           trap 'docker rm -f agentvcs-ci >/dev/null 2>&1 || true' EXIT
           for i in $(seq 1 20); do
             if curl -fsS http://127.0.0.1:8000/healthz && curl -fsS http://127.0.0.1:8000/readyz; then

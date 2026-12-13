@@ -670,13 +670,23 @@ def recover_admin_token_cmd(
     ] = False,
     confirm: Annotated[
         bool,
-        typer.Option("--confirm", help="Confirm local administrator token recovery without prompt"),
+        typer.Option(
+            "--confirm",
+            help="Confirm recovery without a prompt (requires an explicit --database target)",
+        ),
     ] = False,
 ) -> None:
     """Trusted local recovery: issue a new administrator token directly against SQLite or PostgreSQL."""
     backend, target_database = database_target(database)
     is_pg = backend == "postgresql"
     display_target = sanitize_url(target_database) if is_pg else target_database
+    if confirm and database is None:
+        _fail(
+            ValueError(
+                "--confirm requires an explicit --database target; without it, recovery may target "
+                "a local database selected from environment defaults"
+            )
+        )
     if not is_pg and target_database != ":memory:" and not Path(target_database).expanduser().exists():
         _fail(
             ValueError(

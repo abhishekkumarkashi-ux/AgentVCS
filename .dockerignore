@@ -13,6 +13,8 @@ tests
 docs
 demo
 AGENTVCS_PROJECT_BRIEF.md
+AgentVCS-clean-test/
+Microsoft/
 .env
 .env.*
 !.env.example

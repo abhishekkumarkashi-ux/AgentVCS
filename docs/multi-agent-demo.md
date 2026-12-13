@@ -21,6 +21,53 @@ The demo runs inside a disposable temporary directory (never touching your local
 9. Both agents commit their changes on feature branches, run a read-only merge forecast (`forecast_merge`), and release their claims.
 10. `pytest` runs against the integrated project and passes.
 
+The harness provisions two distinct human identities and bearer tokens, starts two
+independent MCP stdio sessions, renews both claim leases with `heartbeat`, and
+inspects the final ledger after release. Run it with:
+
+```powershell
+python -m demo.multi_agent_demo
+```
+
+## Reproduce with two independent MCP clients
+
+For a real shared server, use two human identities and two separate bearer tokens.
+An administrator can create each human with `avcs human create --name "Agent A"`
+and `avcs human create --name "Agent B"`, then grant both access using
+`avcs project add-member --project-id <project-id> --human-id <human-id>`. Each
+command displays a new token once; give each token only to its matching agent and
+store it in that client's process environment. Do not reuse the administrator's
+token for both agents.
+
+Configure each independent MCP client with the same `AGENTVCS_SERVER_URL` and
+`AGENTVCS_PROJECT_ID`, but its own `AGENTVCS_TOKEN`, `AGENTVCS_AGENT_LABEL`, and
+`AGENTVCS_TOOL`. Starting each MCP server validates the identity and registers or
+refreshes its agent session automatically. See [MCP_SETUP.md](../MCP_SETUP.md) for
+client configuration and `python -m agentvcs_mcp.server --check` for a safe startup
+check.
+
+1. Both agents call `get_ledger` or `get_situational_brief` to inspect current work.
+2. Agent A claims `src/api.py`; Agent B claims `src/frontend.py`. Both should receive
+   `status: granted` and distinct claim IDs.
+3. Agent B attempts to claim `src/api.py`; expect a `contested` response and inspect
+   the reported owner before changing work.
+4. Agent A calls `declare_interface_change` with its own `claim_id` while Agent B
+   still holds its active claim. Agent B calls `inbox` and checks for the
+   `contract_change` notice. The inbox route only sends these notices to agents
+   holding active claims at declaration time; later arrivals can inspect
+   `get_ledger` (`contracts`) instead.
+5. Each agent calls `heartbeat` with its own `claim_id` and a lease duration. The
+   default lease is 1,800 seconds; renew before expiry during long work. A claim
+   expires if it is not renewed.
+6. Each agent calls `release` with its claim ID and a handoff summary.
+7. Confirm `get_ledger` shows no active claims and inspect ordered history using
+   `avcs events --project-id <project-id> --since 0` as an authenticated project
+   member.
+
+Keep the two client processes and tokens isolated. A contested claim is an expected
+coordination result, not an authorization failure. The included script is a
+deterministic integration demo; it does not claim autonomous LLM collaboration.
+
 ## Evidence Boundaries (Do Not Conflate These Categories)
 
 | Category | Artifact / Command | What It Proves |

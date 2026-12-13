@@ -6,9 +6,9 @@
 		-Server
 	}
 
-	reverse_proxy /stream agentvcs:8000 {
+	reverse_proxy /stream agentvcs:8080 {
 		flush_interval -1
 	}
 
-	reverse_proxy agentvcs:8000
+	reverse_proxy agentvcs:8080
 }
