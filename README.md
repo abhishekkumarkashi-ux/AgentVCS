@@ -2,348 +2,435 @@
 
 **Air-traffic control for AI coding agents.**
 
-AgentVCS is a shared claims ledger and enforcement layer for repositories edited by
-multiple coding agents. The ledger holds intent; Git holds source code.
+**Git holds code. AgentVCS holds intent.**
 
-## Status
+AgentVCS is a coordination service for repositories worked on by multiple AI coding agents or developers. It tracks intended work, detects overlapping claims, records interface changes, and provides a shared, replayable project history.
 
-Phases 1–14 are implemented (current package version `0.1.0`):
+Git stores source history and detects textual merge conflicts. It does not reserve work before edits begin or provide a shared lease and handoff protocol. AgentVCS adds those coordination signals alongside Git; it does not replace Git, code review, or tests.
 
-- **Phases 1–3:** Atomic claims/leases, protected paths, REST API, `avcs` CLI, ordered event log, authenticated MCP stdio server, Git ownership verification, pre-commit hooks, GitHub Actions enforcement, and signed webhooks.
-- **Phases 4–6:** Bounded Python AST analysis, incremental dependency graphs, contract impact notices, authenticated dashboard/SSE, read-only merge forecasting, reliability evidence, historical replay, situational briefs, sample project, scripted demo, and benchmark tools.
-- **Phases 7–8:** Multi-token administrative lifecycle (creation, rotation, revocation, audit log, and trusted local admin recovery), database consistency diagnostics (`avcs db info`), real Codex CLI MCP stdio verification, hardened CI/CD workflows, security headers/CSP, `/readyz` + `/metrics` + structured JSON logs + correlation IDs, online SQLite backup/restore (`avcs db backup`/`restore`), hardened Docker Compose deployment, centralized SemVer (`server/version.py`), and unified `avcs doctor`.
-- **Phases 9–14:** Multi-language Tree-sitter static analysis (Python/JS/JSX/TS/TSX) + OpenAPI contract mapping, optional PostgreSQL backend (`agentvcs[postgres]`), autonomous orchestration engine + Orchestration Center dashboard, real 3-agent Codex CLI & Task Manager validation, team project membership CLI (`avcs project members`/`add-member`/`remove-member`), sanitized HTTP `503` DB outage/pool-timeout protection, PostgreSQL `/readyz` & `migrations_postgres/*.sql` wheel packaging, symlink-hardened backups, ASGI shutdown cleanup, and release verification documentation ([`docs/phase14/final-validation-report.md`](docs/phase14/final-validation-report.md)).
+It is for teams running multiple coding agents, maintainers coordinating parallel changes, and developers who want a common coordination workflow across CLI, MCP, hooks, and CI.
 
-See the documentation index:
-[Getting Started](docs/getting-started.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [SECURITY.md](SECURITY.md) · [BACKUP_RESTORE.md](BACKUP_RESTORE.md) · [MCP_SETUP.md](MCP_SETUP.md) · [Multi-Agent Demo](docs/multi-agent-demo.md) · [Release Process](docs/release-process.md) · [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASE_NOTES.md](RELEASE_NOTES.md) · [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
+[![Tests](https://github.com/abhishekkumarkashi-ux/AgentVCS/actions/workflows/tests.yml/badge.svg)](https://github.com/abhishekkumarkashi-ux/AgentVCS/actions/workflows/tests.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)](https://fastapi.tiangolo.com/)
+[![MCP](https://img.shields.io/badge/integration-MCP-6f42c1)](https://modelcontextprotocol.io/)
 
-## Public service URLs
+> Hosted service: [agentvcs.fly.dev](https://agentvcs.fly.dev/). The current production deployment is release v4; the dashboard is served at /dashboard.
 
-- Website: <https://agentvcs.fly.dev/>. The root route redirects to `/dashboard` after the root-redirect change is deployed.
-- Dashboard: <https://agentvcs.fly.dev/dashboard>.
-- Liveness: <https://agentvcs.fly.dev/healthz>.
-- Readiness: <https://agentvcs.fly.dev/readyz> (checks the configured database).
+## Contents
 
-The production app is served over HTTPS. The current production release must be
-updated separately before the new root redirect is live; see [deployment and
-rollback](DEPLOYMENT.md#flyio-deployment-and-rollback). Do not send bearer tokens
-to the public health endpoints.
+- [What AgentVCS does](#what-agentvcs-does)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Coordination workflow](#coordination-workflow)
+- [Technology](#technology)
+- [Install and run locally](#install-and-run-locally)
+- [Configuration](#configuration)
+- [Administrator and token management](#administrator-and-token-management)
+- [CLI reference](#cli-reference)
+- [MCP integration](#mcp-integration)
+- [Dashboard](#dashboard)
+- [Static analysis and intelligence](#static-analysis-and-intelligence)
+- [HTTP API](#http-api)
+- [Docker and production](#docker-and-production)
+- [Security and data handling](#security-and-data-handling)
+- [Development and tests](#development-and-tests)
+- [Documentation](#documentation)
+- [Limitations](#limitations)
 
-## Requirements and installation
+## What AgentVCS does
 
-Python `>=3.12,<3.13` is required (verified on Python `3.12.10`). SQLite is included with Python. Git `2.38` or newer is recommended for `git merge-tree --write-tree` merge analysis and required for Git verification/hooks.
+When several agents edit the same repository, they can unknowingly choose the same files, make incompatible assumptions about an interface, or lose coordination context between sessions. Git helps resolve code changes after they happen, but it does not coordinate intent before work starts.
 
-```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
-```
+AgentVCS provides a shared claims ledger. Agents register a session, claim paths with an intent and lease, inspect other work, and publish handoffs and interface changes. The service checks claims atomically and records activity for clients and humans to inspect.
 
-## Initialize and run
+Claims coordinate cooperating clients. They are not filesystem locks and cannot stop a person or process from editing a file outside the AgentVCS workflow.
 
-Bootstrap the SQLite database and create an initial project and administrator. The
-administrator token is printed once; keep it private.
+## Features
 
-```powershell
-avcs init --project-name chapter-project
-$env:AGENTVCS_TOKEN = "<token printed by avcs init>"
-$env:AGENTVCS_SERVER_URL = "http://127.0.0.1:8000"
-python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
-# In another terminal, set the same token/server URL and validate it:
+| Capability | Description | Availability |
+|---|---|---|
+| Atomic claims | File and directory-prefix claims in exclusive or shared mode, overlap checks, lease expiry, heartbeats, and owner-checked release | Core |
+| Conflict handling | Conflicting exclusive claims are contested; shared/exclusive combinations report coordination warnings | Core |
+| Protected paths | Administrators can protect path patterns; claims can wait for administrator approval | Core |
+| Identity and membership | Human accounts, agent sessions, project membership, role checks, and agent ownership validation | Core |
+| Interface contracts | Claim-associated interface change declarations, contract snapshots, and notices to project members | Core |
+| Event history | Ordered events, inbox notices, decisions, ledger reads, and historical replay | Core |
+| Git integration | Change verification, pre-commit hook installation, Git reconciliation, and a reusable GitHub Actions workflow | Optional integration |
+| MCP integration | Stdio MCP server backed by the same authenticated HTTP service | Optional integration |
+| Static analysis | Bounded dependency and API-contract analysis across supported languages | Optional; static/heuristic |
+| Coordination intelligence | Briefs, risk summaries, merge forecasts, and event-based reliability evidence | Optional; informational |
+| Task orchestration | Plans, dependency-gated tasks, assignment, approvals, progress, review, and allowlisted validation | Optional; human oversight recommended |
+| Storage | SQLite by default; PostgreSQL backend via the postgres extra | PostgreSQL optional |
+
+Core coordination and identity capabilities are part of the service. Analysis, intelligence, orchestration, and integrations are additional capabilities and need the relevant project, checkout, or client configuration. Analysis and forecasts provide evidence, not proof of runtime behavior or merge safety. The demos are scripted rather than autonomous-agent benchmarks.
+
+## Architecture
+
+~~~mermaid
+flowchart TD
+    H[Developer or AI coding agent]
+    H --> I[Agent instructions and project config]
+    H --> C[avcs CLI]
+    H --> M[MCP stdio server]
+    H --> G[Git hooks and CI]
+    I --> C
+    I --> M
+    C --> API[FastAPI API]
+    M --> API
+    G --> API
+    API --> S[Coordination and orchestration services]
+    S --> DB[Storage interface]
+    DB --> SQ[SQLite]
+    DB --> PG[PostgreSQL optional]
+    S --> A[Static analysis and intelligence]
+    API --> D[Dashboard and authenticated SSE updates]
+    A --> D
+~~~
+
+The CLI, MCP adapter, hooks, and CI use the same API and ledger. FastAPI routes enforce authentication and project access. Service modules implement coordination and analysis. The storage interface selects SQLite or PostgreSQL. The analysis engine reads a server-managed checkout, and the dashboard displays project data and subscribes to live events.
+
+## Coordination workflow
+
+1. Authenticate with a human bearer token and register an agent session.
+2. Inspect the ledger, inbox, or a task-scoped coordination brief.
+3. Check and claim the files before editing.
+4. The service atomically compares the requested paths with active claims.
+5. Work in the repository and renew longer leases with heartbeats.
+6. Declare interface changes or decisions that affect other work.
+7. Run configured verification before handoff.
+8. Release the claim with a summary.
+
+After setting AGENTVCS_SERVER_URL and AGENTVCS_TOKEN, a CLI session looks like this:
+
+~~~bash
 avcs login
-```
-
-The server resolves SQLite in order: `AGENTVCS_DATABASE_PATH` (used by Docker at
-`/data/agentvcs.db`), then `AGENTVCS_DATABASE_URL` (default `sqlite:///./agentvcs.db`),
-normalized to an absolute path. Run `avcs db info` to inspect the resolved path and
-detect conflicting environment settings without creating a database or exposing secrets.
-If the administrator token is lost, recovery must run where the target database is
-available. For a local database, pass its exact path, for example
-`avcs admin recover-token --database .\agentvcs.db --confirm`. `--confirm` now
-requires an explicit `--database` so an environment default cannot silently select
-the wrong database. A locally generated token is not accepted by a remote server
-unless it was recorded in that server's database.
-
-For static analysis, configure a server-owned checkout root and place each project's
-checkout directly under its project ID (for example
-`C:\agentvcs\repositories\p_<id>`). The API accepts no filesystem path from callers:
-
-```powershell
-$env:AGENTVCS_REPOSITORIES_ROOT = "C:\agentvcs\repositories"
-```
-
-Analysis reads bounded Python source files only. It stores hashes, extracted AST
-metadata, dependency graphs, and contract snapshots, not source text.
-
-## CLI examples
-
-Use the project ID printed during initialization. Agent sessions are associated with
-the human identified by `AGENTVCS_TOKEN`.
-
-```powershell
-avcs agent register --project-id <project-id> --tool codex --label backend
-avcs claim src/auth.py --project-id <project-id> --agent-id <agent-id> `
-  --intent "Implement token validation"
-avcs check src/auth.py --project-id <project-id>
+avcs agent register --project-id <project-id> --tool codex --label api-agent
+# Use the agent ID returned by registration.
+avcs check src/api.py --project-id <project-id> --agent-id <agent-id>
+avcs claim src/api.py --project-id <project-id> --agent-id <agent-id> --intent "Add pagination"
 avcs status --project-id <project-id>
 avcs heartbeat <claim-id> --agent-id <agent-id> --lease-seconds 1800
-avcs release <claim-id> --agent-id <agent-id> --summary "Authentication complete"
-avcs events --project-id <project-id> --since 0
-```
+avcs release <claim-id> --agent-id <agent-id> --summary "Pagination is ready for review"
+~~~
 
-`avcs claim` and `avcs check` accept multiple paths; pathspec-style patterns are
-expanded on the client before sending normalized paths to the server. Claims default
-to exclusive mode and a 30-minute lease. A contested claim exits non-zero; a claim
-requiring approval remains pending until an administrator approves it.
+A contested claim exits with a failure status. Protected paths can require administrator approval. Claims describe intended ownership; use Git for source history and conflict resolution.
 
-## Project access
+## Technology
 
-Projects are private to explicitly granted human members. The global administrator
-can create a human account with `POST /humans` and receive its bearer token once,
-then grant access with `PUT /projects/{project-id}/members/{human-id}`. A newly
-created project's administrator is automatically a member. Members can register
-their own agent sessions; they cannot add other members. `DELETE` on that membership
-route revokes the member and marks their active claims stale. The administrator can
-review membership with `GET /projects/{project-id}/members`.
+- Python >=3.12,<3.13
+- FastAPI, Pydantic, Uvicorn, Typer, HTTPX, and the MCP Python SDK
+- SQLite WAL and foreign keys; optional PostgreSQL using Psycopg
+- Python ast and Tree-sitter JavaScript/TypeScript parsers
+- JavaScript dashboard with server-sent events
+- Docker / Docker Compose and Fly.io deployment configuration
+- Pytest; Node 22 in frontend and JavaScript CI checks
 
-Existing databases are migrated by backfilling humans who already own agent sessions
-as members, plus global administrators. Review this initial membership list after
-upgrading an existing deployment.
+## Install and run locally
+
+### Requirements
+
+Install Python 3.12 and Git 2.38 or later. SQLite is included with Python. Git 2.38+ is recommended for merge-tree based reconciliation.
+
+Clone the repository and install the development extra.
+
+**Windows PowerShell**
+
+~~~powershell
+git clone https://github.com/abhishekkumarkashi-ux/AgentVCS.git
+cd AgentVCS
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+avcs --version
+~~~
+
+**Linux or macOS**
+
+~~~bash
+git clone https://github.com/abhishekkumarkashi-ux/AgentVCS.git
+cd AgentVCS
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+avcs --version
+~~~
+
+Initialize a local database. This creates the database, initial administrator, and first project. The command prints the project ID and administrator token once; store the token securely.
+
+**Windows PowerShell**
+
+~~~powershell
+$env:AGENTVCS_DATABASE_PATH = (Join-Path $PWD "agentvcs.db")
+avcs init --project-name example-project --human-name Administrator
+avcs db info
+~~~
+
+**Linux or macOS**
+
+~~~bash
+export AGENTVCS_DATABASE_PATH="$PWD/agentvcs.db"
+avcs init --project-name example-project --human-name Administrator
+avcs db info
+~~~
+
+Start the server with the same database path that was used for initialization:
+
+~~~powershell
+$env:AGENTVCS_DATABASE_PATH = (Join-Path $PWD "agentvcs.db")
+python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
+~~~
+
+In another terminal, set the database path and enter the token through a prompt before running avcs login.
+
+PowerShell:
+
+~~~powershell
+$env:AGENTVCS_DATABASE_PATH = (Join-Path $PWD "agentvcs.db")
+$secureToken = Read-Host "Paste administrator token" -AsSecureString
+$env:AGENTVCS_TOKEN = [Net.NetworkCredential]::new("", $secureToken).Password
+$env:AGENTVCS_SERVER_URL = "http://127.0.0.1:8000"
+~~~
+
+Linux or macOS:
+
+~~~bash
+export AGENTVCS_DATABASE_PATH="$PWD/agentvcs.db"
+read -rsp "Paste administrator token: " AGENTVCS_TOKEN
+export AGENTVCS_TOKEN
+printf '\n'
+export AGENTVCS_SERVER_URL="http://127.0.0.1:8000"
+avcs login
+curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS http://127.0.0.1:8000/readyz
+~~~
+
+Use the same absolute database path for initialization and server processes. A relative SQLite database path is resolved from the process working directory and can otherwise create separate local databases.
+
+## Configuration
+
+### Server settings
+
+Defaults below come from server/config.py. Deployment files may set explicit values.
+
+| Variable | Default | Required | Purpose and security notes |
+|---|---|---|---|
+| AGENTVCS_ENV | development | No | development, testing, or production. Production applies stricter validation and turns API docs off by default. |
+| AGENTVCS_DATABASE_PATH | Unset | No | Direct SQLite file path; takes precedence over AGENTVCS_DATABASE_URL. Use persistent storage in deployments. |
+| AGENTVCS_DATABASE_URL | sqlite:///./agentvcs.db | No | SQLite URL or PostgreSQL URL. Keep database passwords out of committed configuration. |
+| AGENTVCS_HOST | 127.0.0.1 | No | Runtime bind-host setting; the documented Uvicorn command specifies the address explicitly. |
+| AGENTVCS_PORT | 8000 | No | Runtime port setting; the documented Uvicorn command specifies the port explicitly. |
+| AGENTVCS_LOG_LEVEL | INFO; WARNING in testing | No | Structured logger level. Do not put credentials or tokens in log messages. |
+| AGENTVCS_DISABLE_DOCS | true in production; false otherwise | No | Disables /docs, /redoc, and /openapi.json when true. |
+| AGENTVCS_ALLOWED_ORIGINS | Unset (empty) | No | Comma-separated HTTP(S) CORS origins. Wildcard is rejected in production. |
+| AGENTVCS_RATE_LIMIT_PER_MINUTE | 600 in production; 0 otherwise | No | Per-process rate limit; 0 disables it. Not shared between machines. |
+| AGENTVCS_MAX_SSE_CONNECTIONS | 100 | No | Maximum concurrent event streams per application process. |
+| AGENTVCS_HTTP_TIMEOUT | 30.0 seconds | No | CLI HTTP timeout; minimum is one second. |
+| AGENTVCS_REPOSITORIES_ROOT | Unset | No | Root for operator-managed analysis checkouts, each at <root>/<project-id>. |
+| AGENTVCS_GITHUB_WEBHOOK_SECRET | Unset | No | HMAC secret for GitHub webhooks. Production requires at least 16 characters when set. |
+| AGENTVCS_DB_POOL_MIN_SIZE | 1 | No | PostgreSQL connection-pool minimum. |
+| AGENTVCS_DB_POOL_MAX_SIZE | 20 | No | PostgreSQL connection-pool maximum. |
+| AGENTVCS_DB_POOL_TIMEOUT | 5.0 seconds | No | PostgreSQL pool wait timeout. |
+
+### Client settings
+
+| Variable | Default | Required | Purpose |
+|---|---|---|---|
+| AGENTVCS_SERVER_URL | http://127.0.0.1:8000 | For remote use | Base URL used by CLI, MCP, and Git verification. |
+| AGENTVCS_TOKEN | Unset | For authenticated clients | Human bearer token. Inject through the process environment or a secret manager; never commit it. |
+| AGENTVCS_CONFIG | <cwd>/.avcs/config.yml | No | MCP YAML configuration path. |
+| AGENTVCS_PROJECT_ID | From MCP YAML or Git configuration | For MCP/Git operations | Existing project ID, not its display name. |
+| AGENTVCS_TOOL | custom | No | MCP/Git agent tool name. |
+| AGENTVCS_AGENT_LABEL | mcp-agent in MCP; default in Git | No | Stable human-readable session label. |
+| AGENTVCS_LEASE_SECONDS | 1800 | No | MCP default lease duration, from 1 to 604800 seconds. |
+| AGENTVCS_REQUIRE_CLAIM | false | No | Git verification fails unclaimed edits when true. |
+| AGENTVCS_BASE_BRANCH | main | No | Default base branch for avcs git reconcile. |
+
+Git configuration lives in .avcs/config.yml. Start from [templates/config.yml.tmpl](templates/config.yml.tmpl); do not put tokens in it. The server database target priority is explicit database option, AGENTVCS_DATABASE_PATH, AGENTVCS_DATABASE_URL, then ./agentvcs.db. Use avcs db info to inspect the resolved target without creating a database.
+
+## Administrator and token management
+
+Run avcs init against the database the server will use. On a shared service, provision separate human accounts and grant each human project membership. Register each agent session using that human's token.
+
+~~~bash
+avcs human create --name "Backend developer"
+avcs project add-member --project-id <project-id> --human-id <human-id>
+avcs token create --human-id <human-id> --label laptop
+avcs token list --human-id <human-id>
+avcs token audit
+~~~
+
+avcs login validates the current token. Token creation displays plaintext once; token list shows metadata. Rotation revokes the human's active tokens and issues a replacement. Revocation affects a single token. Lifecycle actions are audited.
+
+avcs admin recover-token acts directly on the selected local SQLite or PostgreSQL database; it is not a remote API reset. Non-interactive recovery with --confirm requires an explicit --database target. Verify the target and follow the production maintenance and backup procedure before recovering a production credential.
+
+## CLI reference
+
+The executable entry point is avcs. Run avcs --help or avcs <command> --help for command options.
+
+| Command | Purpose |
+|---|---|
+| avcs init | Initialize the database, administrator, and first project. |
+| avcs login | Validate the token against the configured API. |
+| avcs human create, avcs human list | Create and list human accounts. |
+| avcs project register | Register a project. |
+| avcs project members, add-member, remove-member | Manage project membership. |
+| avcs agent register | Register or refresh an agent session. |
+| avcs claim, check, status, heartbeat, release, events | Claim paths, check availability, and inspect project activity. |
+| avcs verify | Verify worktree, staged changes, or a Git revision range against claims. |
+| avcs hooks install, uninstall | Manage the AgentVCS pre-commit hook while preserving an existing hook. |
+| avcs git status, diff, reconcile | Inspect changes and compare a branch with its base. |
+| avcs db info, backup, verify-backup, restore | Diagnose and manage SQLite storage and backups. |
+| avcs token list, create, rotate, revoke, audit | Manage human bearer tokens. |
+| avcs admin recover-token | Perform trusted local database token recovery. |
+| avcs mcp doctor | Diagnose MCP configuration, API authentication, and agent binding. |
+| avcs doctor | Run local, database, API, auth, and MCP checks; --strict requires configured services. |
+
+There is no avcs project list command. Use the dashboard or project-scoped API endpoints to inspect projects.
 
 ## MCP integration
 
-The MCP adapter uses the existing REST service and SQLite database; it does not
-maintain separate claim state. Configure `.avcs/config.yml` using
-[the template](templates/config.yml.tmpl), provide `AGENTVCS_TOKEN` privately in the
-MCP process environment, and run `avcs mcp doctor` (or `python -m agentvcs_mcp.server --check`)
-before starting `python -m agentvcs_mcp.server`.
+AgentVCS provides an MCP server over stdio. It uses the same authenticated HTTP API as the CLI. Configure project details in .avcs/config.yml and provide AGENTVCS_TOKEN privately in the MCP process environment.
 
-The adapter exposes `get_ledger`, `claim`, `check`, `declare_interface_change`,
-`inbox`, `release`, `log_decision`, `get_brief`, `heartbeat`, `analyze_repository`,
-`get_dependencies`, `get_blast_radius`, `get_contract_changes`, `forecast_merge`,
-`get_agent_reliability`, `replay_events`, `get_situational_brief`, and
-`get_coordination_risks`. Project and agent identity are bound to the authenticated
-session at startup. See [MCP_SETUP.md](MCP_SETUP.md) and
-[templates/mcp/](templates/mcp) for Codex, Claude Code, and VS Code Copilot templates
-and verification scope (two real Codex CLI `0.176.0-alpha.10` stdio sessions verified
-end-to-end; Claude Code interactive LLM and VS Code Copilot GUI sessions remain
-externally unverified).
+~~~yaml
+server_url: https://agentvcs.fly.dev
+project_id: "your-existing-project-id"
+tool: codex
+label: "backend-agent"
+lease_seconds: 1800
+~~~
 
-## Git enforcement
+Then validate the setup:
 
-Configure `.avcs/config.yml` in a target repository using the
-[configuration template](templates/config.yml.tmpl), and provide
-`AGENTVCS_TOKEN` privately in the CLI/hook environment. The authenticated human
-must belong to the configured project; configured tool and label identify the
-agent whose claims are verified.
+~~~powershell
+avcs mcp doctor
+python -m agentvcs_mcp.server --check
+~~~
 
-```powershell
-avcs verify
-avcs verify --mode staged
-avcs hooks install
-avcs git status
-avcs git diff
-avcs git reconcile --base main
-```
+The registered tools cover ledger reads, claims/checks, interface changes, inbox, release and heartbeat, decisions, briefs, repository analysis, dependencies and blast radius, contract changes, merge forecasts, reliability evidence, event replay, coordination risks, and task orchestration. See [MCP_SETUP.md](MCP_SETUP.md) and the [MCP templates](templates/mcp/).
 
-By default, unclaimed edits are reported as warnings; active exclusive claims held
-by another agent and protected paths without an approved own claim block. Set
-`require_claim: true` to block unclaimed edits too. The pre-commit hook preserves and
-chains any existing local hook. A reusable pull-request workflow is provided at
-`.github/workflows/agentvcs-verify.yml`; signed push, pull-request, and branch-delete
-webhooks are available at `/webhooks/github`. See
-[Git integration documentation](docs/git-integration.md) for configuration,
-authentication, CI secret requirements, webhook setup, and limitations.
+Real-client end-to-end verification is documented for Codex CLI. Claude Code and VS Code/Copilot templates are provided, but interactive sessions for those clients are not claimed as verified: [Codex](docs/codex-integration.md), [Claude Code](docs/claude-code-integration.md), [VS Code/Copilot](docs/vscode-copilot-integration.md).
 
-## Dashboard and Phase 4 analysis
+## Dashboard
 
-Start the server with `AGENTVCS_REPOSITORIES_ROOT` set and serve the project's
-operator-managed checkout at `<root>\<project-id>`. Open
-`http://127.0.0.1:8000/dashboard`, then enter a project ID and bearer token. The
-dashboard uses authenticated REST calls and a replayable event-log stream; the token
-is held only in the page's memory. It displays claims, agents, notices, event
-activity, contract changes, a dependency graph, merge forecasts, recorded
-reliability evidence, historical event replay, and coordination risks. Use
-**Analyze repository** to create a snapshot; analysis can also be started through MCP.
+- Website: [https://agentvcs.fly.dev/](https://agentvcs.fly.dev/)
+- Dashboard: [https://agentvcs.fly.dev/dashboard](https://agentvcs.fly.dev/dashboard)
+- Local: [http://127.0.0.1:8000/dashboard](http://127.0.0.1:8000/dashboard)
 
-```powershell
-$env:AGENTVCS_REPOSITORIES_ROOT = "C:\agentvcs\repositories"
-python -m uvicorn server.main:app --host 127.0.0.1 --port 8000
-# Open http://127.0.0.1:8000/dashboard
-```
+Enter an existing project ID and a bearer token belonging to a project member. The dashboard keeps the token in page memory, not in the URL or local storage. It shows agent presence, claims, coordination status, activity, contracts, analysis, intelligence, risks, and orchestration views. Authenticated server-sent events provide live updates.
 
-See [Phase 4 analysis documentation](docs/phase4-analysis.md) for API routes,
-checkout setup, notifications, SSE replay, analysis limits, and static-analysis
-limitations, and [Phase 5 intelligence documentation](docs/phase5-intelligence.md)
-for forecast, replay, reliability, and dashboard details.
+Repository analysis requires the server to have AGENTVCS_REPOSITORIES_ROOT configured and an operator-managed checkout at <root>/<project-id>. The API does not accept arbitrary filesystem paths from clients.
 
-## REST API
+## Static analysis and intelligence
 
-Interactive OpenAPI documentation is available at `/docs`.
+Supported inputs are Python (.py), JavaScript (.js, .mjs, .cjs), JSX (.jsx), TypeScript (.ts), TSX (.tsx), and OpenAPI 3.x JSON/YAML documents.
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| `GET` | `/healthz` | Unauthenticated liveness check |
-| `GET` | `/readyz` | Unauthenticated SQLite readiness check |
-| `GET` | `/metrics` | Bounded operational metrics (administrator) |
-| `GET` | `/auth/me` | Validate the bearer token and identify its owner |
-| `GET` | `/auth/audit` | List token lifecycle audit events (administrator) |
-| `POST` | `/humans` | Create a non-admin human and return its token once (administrator) |
-| `GET` | `/humans` | List human accounts without exposing hashes (administrator) |
-| `GET` | `/humans/{id}/tokens` | List token metadata for a human (administrator) |
-| `POST` | `/humans/{id}/tokens` | Create an additional token for a human (administrator) |
-| `POST` | `/humans/{id}/tokens/rotate` | Rotate all active tokens for a human atomically (administrator) |
-| `POST` | `/tokens/{id}/revoke` | Revoke a specific token (administrator) |
-| `POST` | `/projects` | Register a project (administrator) |
-| `GET` | `/projects/{id}/members` | List project members (administrator) |
-| `PUT` | `/projects/{id}/members/{human_id}` | Grant project membership (administrator) |
-| `DELETE` | `/projects/{id}/members/{human_id}` | Revoke membership and stale active claims (administrator) |
-| `POST` | `/agents/session` | Register or refresh the caller's agent session |
-| `POST` | `/claims` | Atomically claim paths |
-| `POST` | `/claims/check` | Check availability without claiming |
-| `GET` | `/claims?project_id=...` | List active claims |
-| `POST` | `/claims/{id}/heartbeat` | Renew an active lease |
-| `POST` | `/claims/{id}/release` | Release with a handoff summary |
-| `POST` | `/claims/{id}/approve` | Approve a protected-path claim (administrator) |
-| `POST` | `/projects/{id}/protected-paths` | Add a protected path (administrator) |
-| `GET` | `/projects/{id}/protected-paths` | List protected paths |
-| `GET` | `/ledger?project_id=...&agent_id=...` | Read project coordination state |
-| `POST` | `/contracts` | Declare a proposed interface change |
-| `GET` | `/inbox?project_id=...&agent_id=...` | Read agent-specific coordination notices |
-| `POST` | `/decisions` | Record an attributed project decision |
-| `GET` | `/events?project_id=...&since=0` | Replay project events in sequence order |
-| `POST` | `/webhooks/github` | Process HMAC-authenticated GitHub push, PR, and delete events |
-| `POST` | `/analysis` | Analyze the configured project checkout and save a snapshot |
-| `GET` | `/analysis/graph` | Retrieve the filtered/paginated cross-language dependency graph |
-| `GET` | `/analysis/api-consumers` | List OpenAPI/FastAPI endpoints and cross-language consumers |
-| `GET` | `/analysis/contract-compatibility` | Inspect breaking vs compatible API/schema contract changes |
-| `GET` | `/analysis/dependencies` | Inspect direct imports and importers of one file |
-| `GET` | `/analysis/contracts` | Retrieve current contract changes and snapshot history |
-| `GET` | `/analysis/contracts/inspect` | Inspect the current public symbols for a file or symbol |
-| `POST` | `/analysis/blast-radius` | Calculate cross-language direct/transitive impacts and claims |
-| `GET` | `/dashboard/overview` | Retrieve project-scoped dashboard data |
-| `GET` | `/dashboard/activity` | Retrieve sequenced project activity |
-| `GET` | `/stream` | Authenticated event-log SSE stream with replay cursor |
-| `POST` | `/intelligence/merge-forecasts` | Forecast a merge using the configured checkout |
-| `GET` | `/intelligence/merge-forecasts` | List recent project forecasts |
-| `GET` | `/intelligence/merge-forecasts/{id}` | Retrieve a stored forecast |
-| `GET` | `/intelligence/agents/{id}/reliability` | Summarize bounded event-based evidence |
-| `GET` | `/intelligence/agents/{id}/reliability/evidence` | Page through an agent's recorded events |
-| `POST` | `/intelligence/verification` | Record an authenticated CLI verification result |
-| `POST` | `/intelligence/replay` | Reconstruct historical project state from events |
-| `POST` | `/intelligence/brief` | Generate a task-scoped coordination brief |
-| `POST` | `/intelligence/pre-claim-context` | Read-only ownership, dependency, and contract context before claiming |
-| `GET` | `/intelligence/coordination-risks` | List active claim, contract compatibility, and dependency risks |
+The dependency graph includes language imports, selected re-exports and component usage, statically recognizable HTTP calls, FastAPI routes, Pydantic schemas, and OpenAPI endpoint/schema relationships. API-consumer analysis connects frontend requests to declared endpoints. Contract comparison classifies selected endpoint and schema changes. Blast-radius analysis reports related direct/transitive dependencies and claims.
 
-All endpoints other than `/healthz`, `/readyz`, `/dashboard`, `/static/*`, and `/webhooks/github` require
-`Authorization: Bearer <token>`. The webhook endpoint requires a valid
-`X-Hub-Signature-256` HMAC instead. The initial administrator token is generated by
-`avcs init`; token hashes, not plaintext tokens, are stored in SQLite (`human_tokens`).
+The analyzer does not execute source. Dynamic imports, computed URLs, reflection, generated code, runtime routing, and indirect dependencies may be unresolved. A missing edge does not prove components are independent; a reported edge does not prove runtime use. Analysis is limited to 5,000 files, 1 MB per file, and 50 MB per run. Briefs, merge forecasts, and reliability summaries are heuristics, not guarantees of merge success or agent quality.
 
-## Claim behavior
+## HTTP API
 
-- Paths are repository-relative POSIX paths. Absolute paths and `..` traversal are
-  rejected. Windows separators (`\`) are normalized to `/`, and directory paths
-  (`src/` or `src`) consistently overlap descendant files beneath them.
-- A directory prefix overlaps files beneath it (whether or not a trailing slash is
-  present). Sibling prefixes such as `backend` and `backend_v2/routes.py` do not collide.
-- Exclusive/exclusive overlap is contested and writes no claim.
-- Exclusive/shared and shared/exclusive overlap is granted with a warning.
-- Shared/shared overlap is granted without warning.
-- Re-claiming overlapping paths by the same agent renews/merges its active claim.
-- Expired leases become `stale`; they do not block new claims. A successful takeover
-  marks overlapping stale claims `abandoned`.
-- Protected-path claims are stored as `pending_approval` and do not block other
-  agents until approved.
-- Claims transition to `done` on release; heartbeat and release are owner-checked.
+Authenticated endpoints use Authorization: Bearer <token> and enforce project membership; administrator routes require an administrator. The GitHub webhook instead validates its configured HMAC signature. /healthz, /readyz, /, /dashboard, and /static/* are public. OpenAPI docs at /docs and /openapi.json are disabled by default in production and available in development unless disabled.
 
-## Database, backups, and tests
+| Area | Representative routes |
+|---|---|
+| Health and dashboard | GET /healthz, GET /readyz, GET /dashboard, GET /dashboard/overview, GET /dashboard/activity, GET /stream |
+| Identity and access | GET /auth/me, GET /auth/audit, POST /humans, GET /humans, POST /projects, /projects/{id}/members/*, token lifecycle routes |
+| Coordination | POST /agents/session, GET /ledger, POST /claims, POST /claims/check, GET /claims, claim heartbeat/release/approval, /contracts, /inbox, /decisions, /events |
+| Analysis | POST /analysis, /analysis/graph, /analysis/dependencies, /analysis/api-consumers, /analysis/contracts/*, POST /analysis/blast-radius |
+| Intelligence | /intelligence/brief, /intelligence/pre-claim-context, /intelligence/coordination-risks, /intelligence/replay, /intelligence/merge-forecasts, agent reliability routes |
+| Orchestration | /orchestration/plans, /orchestration/tasks/*, /orchestration/approvals, /orchestration/risks, /orchestration/recovery |
+| Operations and integration | GET /metrics (administrator), POST /webhooks/github (HMAC signature) |
 
-SQLite runs in WAL mode with foreign keys enabled. Schema initialization and ordered migrations live in
-`server/storage/migrations/` (`001`–`008`). Claim checks, expiration sweeps, claim rows, notices,
-and corresponding events are committed together under `BEGIN IMMEDIATE`. Migration
-004 adds durable webhook delivery IDs and body digests for deduplication; 005 adds
-incremental Python analysis cache and snapshots; 006 adds event versioning and intelligence
-tables; 007 adds `human_tokens` and `auth_audit_events`; 008 adds Phase 11 execution plans,
-tasks, dependencies, capability profiles, assignments, progress telemetry, bound approvals,
-and validation runs. Use `avcs db backup`,
-`avcs db verify-backup`, and `avcs db restore` for safe online SQLite backups (see
-[BACKUP_RESTORE.md](BACKUP_RESTORE.md)).
+See the route implementations in [server/api](server/api/), the schemas in [server/models/schemas.py](server/models/schemas.py), and the [architecture guide](docs/architecture.md).
 
-Run the unit, API, CLI, concurrency, security, and acceptance tests:
+## Docker and production
 
-```powershell
+### Docker Compose
+
+The default Compose service binds to host loopback port 8000, listens on container port 8080, stores SQLite in a named persistent volume at /data, and checks /readyz.
+
+~~~bash
+docker compose up --build -d
+docker compose exec agentvcs avcs init --project-name example-project --human-name Administrator
+docker compose exec agentvcs avcs db info
+~~~
+
+The image runs as non-root UID/GID 10001 with a read-only root filesystem and dropped capabilities. Initialize the volume once, preserve it across machine replacement, and verify backups.
+
+For the optional PostgreSQL Compose stack, export POSTGRES_PASSWORD through a secret manager or protected environment before starting; the value is intentionally omitted from this example command. Review [compose.prod.yaml](compose.prod.yaml) and [DEPLOYMENT.md](DEPLOYMENT.md) before network exposure. Do not commit database credentials.
+
+### Fly.io
+
+The repository contains fly.toml for the hosted Fly.io deployment. It routes HTTPS to port 8080 and mounts persistent storage at /data; the SQLite database is /data/agentvcs.db. Use the deployment and rollback runbook in [DEPLOYMENT.md](DEPLOYMENT.md). Rolling an image back does not reverse database migrations.
+
+### Backup and recovery
+
+avcs db backup uses SQLite's online backup API; avcs db verify-backup checks a backup. Test restores against a separate database before any production recovery. Keep an encrypted off-volume copy because a backup on the same volume does not protect against volume loss. For PostgreSQL, use PostgreSQL-native dump/restore tools. Follow [BACKUP_RESTORE.md](BACKUP_RESTORE.md) and the [Phase 14 deployment guide](docs/phase14/deployment-guide.md). Never restore over a live database without an approved maintenance procedure.
+
+## Security and data handling
+
+- **Authentication:** High-entropy bearer tokens are issued once. The database stores token hashes and non-secret metadata, not plaintext tokens.
+- **Authorization:** Project membership gates project data and actions. Administrator operations require an administrator identity, and agent actions are bound to their authenticated owner.
+- **Stored data:** Human/project/agent identities, membership, claims and leases, contracts, decisions, events, analysis metadata/snapshots, and orchestration records.
+- **Source code:** Checkouts are operator-managed on the server. Analysis reads source to extract metadata but does not import or execute it; the service stores analysis results, not a Git mirror or source checkout. Webhooks do not clone or refresh repositories.
+- **Secrets:** Keep tokens, database URLs with passwords, webhook secrets, and backups out of Git. Inject secrets through process environments or a secret manager and restrict CI/host access.
+- **Backups:** Database files include identities, token hashes, claims, and event data. Treat them as confidential and encrypt off-volume copies.
+- **Network:** Operators are responsible for TLS termination, access controls, monitoring, persistent storage, and backups.
+
+See [SECURITY.md](SECURITY.md) for the security model and audit summary.
+
+## Development and tests
+
+Install development dependencies and run the full Python suite:
+
+~~~bash
+python -m pip install -e ".[dev]"
 python -m pytest
-```
+~~~
 
-## Demo, benchmark, and deployment
+The suite covers API and CLI behavior, claims and concurrency, authentication, database configuration and backups, MCP, Git verification and hooks, webhooks, analysis, intelligence, orchestration, security, and release hardening.
 
-Install development dependencies, then run the temporary two-session MCP workflows:
-- `python -m demo.multi_agent_demo` (backend/frontend contract, conflict, AST blast-radius, forecast, release, and project tests)
-- `python -m demo.run_demo` (sample project acceptance script)
+CI also checks Python imports and configuration, JavaScript syntax, the Phase 9 frontend tests/build, sample applications, a benchmark smoke run, PostgreSQL integration (PostgreSQL 16), Docker Compose configuration, image build, and container health/readiness. See [the test workflow](.github/workflows/tests.yml).
 
-Both use scripted MCP stdio clients, not autonomous LLM agents, and operate on isolated temporary copies. Run
-`python -m demo.benchmark --iterations 200 --warmup 20 --suite extended` for local
-latency, concurrency, replay, and analysis measurements.
+## Documentation
 
-### Phase 9 real-world validation & multi-agent collaboration
+- [Getting started](docs/getting-started.md)
+- [Installation](docs/installation.md)
+- [Configuration](docs/configuration.md)
+- [Architecture](docs/architecture.md)
+- [Deployment and rollback](DEPLOYMENT.md)
+- [Backup and restore](BACKUP_RESTORE.md)
+- [Security policy](SECURITY.md)
+- [MCP setup](MCP_SETUP.md)
+- [Git integration](docs/git-integration.md)
+- [Cross-language analysis](docs/phase10/cross-language-analysis.md)
+- [OpenAPI contract mapping](docs/phase10/openapi-contract-mapping.md)
+- [Intelligence](docs/phase5-intelligence.md)
+- [Orchestration](docs/phase11/architecture.md)
+- [Codex integration](docs/codex-integration.md)
+- [Claude Code integration](docs/claude-code-integration.md)
+- [VS Code and Copilot integration](docs/vscode-copilot-integration.md)
+- [Multi-agent demo](docs/multi-agent-demo.md)
+- [Production verification report](docs/production_verification_report.md)
+- [Release process](docs/release-process.md)
+- [Known limitations](docs/phase14/known-limitations.md)
 
-- Validation application: `demo/phase9_task_manager/` (FastAPI + SQLite backend, React + Vite frontend)
-- Reproducible multi-agent Codex CLI runner: `python -m demo.phase9_codex_collab`
-- Conflict, contract-change, E2E, recovery & security suite: `python -m demo.phase9_experiments`
-- Concurrency (2/4/8/16 workers) & coordination benchmark: `python -m demo.phase9_benchmark`
-- Full Phase 9 architecture, experiment findings, and verification evidence: [`docs/phase9/results.md`](docs/phase9/results.md)
+## Limitations
 
-### Phase 10 cross-language intelligence & scalability
+- Claims coordinate cooperating users and clients; they do not block direct file edits or replace Git conflict resolution.
+- Static analysis is bounded and may miss runtime or dynamic relationships.
+- Intelligence results are heuristic evidence, not guarantees or agent-quality scores.
+- Rate limiting is in-process and not shared across multiple machines.
+- SQLite is the default for single-node persistent deployments; use the PostgreSQL extra for supported multi-process shared storage.
+- AgentVCS does not automatically clone repositories or map GitHub actors to human identities.
+- GitHub Actions does not provide repository secrets to ordinary fork pull-request workflows.
+- Codex has documented real-client verification. Interactive Claude Code and VS Code/Copilot sessions remain unverified; demos use scripted clients.
+- No LICENSE file is committed. Select and add a license before external redistribution.
 
-- Multi-language static analysis via Tree-sitter (`python`, `javascript`, `jsx`, `typescript`, `tsx`, `openapi`)
-- Reproducible breaking contract experiment: `python -m demo.phase10_experiments`
-- SQLite WAL & PostgreSQL multi-backend benchmark (2–64 workers): `python -m demo.phase10_benchmark`
-- Optional PostgreSQL backend guide: [`docs/phase10/postgresql-setup.md`](docs/phase10/postgresql-setup.md)
-- Complete Phase 10 architecture & results: [`docs/phase10/results.md`](docs/phase10/results.md)
+---
 
-### Phase 11 autonomous orchestration & task execution
-
-- Goal decomposition, dependency-gated wave scheduling, explainable capability matching, atomic compare-and-swap assignment, stalled recovery, bound approvals, and allowlisted sandboxed validation (`server/orchestration/`)
-- Reproducible two-session MCP + QA demo: `python -m demo.phase11_orchestration_demo`
-- Orchestration benchmark suite (2–32 agents): `python -m demo.phase11_benchmark`
-- Dashboard Orchestration Center (`#orchestration-center`) and 16 identity-bound MCP tools
-- Architecture, security, benchmark & verification docs: [`docs/phase11/results.md`](docs/phase11/results.md)
-
-### Phase 12–13 real-world deployment & validation
-
-- Clean-slate developer onboarding CLI: `avcs init`, `avcs human create`, `avcs project add-member`, `avcs project members`, `avcs agent register`, `avcs doctor --strict`
-- Live 3-agent Codex CLI (`0.177.0-alpha.2.1`) Task Manager validation: `python -m demo.phase12_codex_validation`
-- Reproducible end-to-end deployment acceptance suite (onboarding, 3 simultaneous MCP stdio agents, restart persistence, DB-unavailable `503` handling, security & recovery): `python -m demo.phase13_acceptance`
-- Live headless Chromium dashboard check: `node demo/phase12_dashboard_check.mjs`
-- Phase 12 & 13 validation reports and setup guides: [`docs/phase12/final-validation-report.md`](docs/phase12/final-validation-report.md), [`docs/phase13/results.md`](docs/phase13/results.md)
-
-### Phase 14 production release & open-source readiness
-
-- PostgreSQL `/readyz` readiness probing (`to_regclass('public.schema_migrations')`), configurable fast-fail `AGENTVCS_DB_POOL_TIMEOUT` (`5.0`s default), ASGI `lifespan` repository close on shutdown, and read-only PostgreSQL `avcs db info` / `avcs doctor` checks
-- `pyproject.toml` wheel package-data fix bundling `migrations_postgres/*.sql` alongside SQLite migrations, plus backup/restore symlink rejection (`server/storage/backup.py`)
-- Security, pool exhaustion, interrupted orchestration recovery, SQLite/Postgres benchmark results, and release runbooks under [`docs/phase14/`](docs/phase14/final-validation-report.md): [`architecture.md`](docs/phase14/architecture.md), [`security-audit.md`](docs/phase14/security-audit.md), [`reliability-results.md`](docs/phase14/reliability-results.md), [`deployment-guide.md`](docs/phase14/deployment-guide.md), [`release-process.md`](docs/phase14/release-process.md), [`performance-results.md`](docs/phase14/performance-results.md), and [`known-limitations.md`](docs/phase14/known-limitations.md)
-
-`docker compose up --build -d` runs a hardened non-root (`10001:10001`), read-only
-root container with `/readyz` health checks and a persistent `agentvcs-data` SQLite
-volume at `/data/agentvcs.db`. Initialize the container DB with
-`docker compose exec agentvcs avcs init`. See [DEPLOYMENT.md](DEPLOYMENT.md).
-
-## Current limitations & license status
-
-Static analysis covers Python, JavaScript, JSX, TypeScript, TSX, and OpenAPI 3.x documents
-without executing source files, and marks dynamic imports, dynamic HTTP URLs, and missing
-relative targets explicitly as unresolved rather than guessing runtime dispatch. Repository
-checkouts are operator-managed under a configured server root; webhooks do not
-automatically clone or refresh them. Analysis is bounded to 5,000 source files,
-1 MB per file, and 50 MB of source text per run. Single-node WAL SQLite remains the default
-and must not run across multi-writer network filesystems; optional PostgreSQL (`agentvcs[postgres]`)
-supports multi-process shared coordination serialized by an advisory write lock.
-GitHub Actions cannot access repository secrets in ordinary fork pull-request
-workflows, and AgentVCS does not map GitHub actors to human identities automatically.
-Real GitHub webhook delivery, Claude Code interactive LLM sessions, VS Code Copilot GUI
-sessions, and third-party penetration testing remain external verification items. For
-shared deployments, place TLS and access control in front of the service, configure
-backups, and distribute human tokens securely.
-
-**License status:** No `LICENSE` file is currently committed to this repository; maintainers should add an explicit license before public distribution.
+AgentVCS coordinates intent around a repository. Git remains the source of truth for code and history.
