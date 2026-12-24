@@ -217,6 +217,17 @@ class CoreService:
             ).fetchone()
         return dict(row) if row else None
 
+    def session_human(self, token_id: str) -> dict[str, Any] | None:
+        """Recheck revocation and current privileges on every browser request."""
+        with self.repository.read() as connection:
+            row = connection.execute(
+                """SELECT h.id, h.name, h.is_admin, ht.id AS token_id
+                   FROM human_tokens ht JOIN humans h ON h.id = ht.human_id
+                   WHERE ht.id = ? AND ht.revoked_at IS NULL""",
+                (token_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
     def list_humans(self, requester_id: str) -> list[dict[str, Any]]:
         with self.repository.read() as connection:
             self._require_admin(connection, requester_id)
@@ -572,6 +583,131 @@ class CoreService:
             default_branch=request.default_branch,
             created_at=created_at,
         )
+
+    def list_projects(self, human_id: str) -> list[ProjectRead]:
+        """List projects accessible to the authenticated human."""
+        with self.repository.read() as connection:
+            human = connection.execute(
+                "SELECT is_admin FROM humans WHERE id = ?",
+                (human_id,),
+            ).fetchone()
+            if human is None:
+                raise NotFoundError("authenticated human does not exist")
+            if bool(human["is_admin"]):
+                rows = connection.execute(
+                    "SELECT id, name, repo_url, default_branch, created_at FROM projects ORDER BY created_at DESC, id DESC"
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT p.id, p.name, p.repo_url, p.default_branch, p.created_at
+                       FROM projects p
+                       JOIN project_members pm ON pm.project_id = p.id
+                       WHERE pm.human_id = ?
+                       ORDER BY p.created_at DESC, p.id DESC""",
+                    (human_id,),
+                ).fetchall()
+        return [ProjectRead(**dict(row)) for row in rows]
+
+    def get_project(self, project_id: str, human_id: str) -> ProjectRead:
+        with self.repository.read() as connection:
+            self._require_project_member(connection, project_id, human_id)
+            row = connection.execute(
+                "SELECT id, name, repo_url, default_branch, created_at FROM projects WHERE id = ?",
+                (project_id,),
+            ).fetchone()
+        return ProjectRead(**dict(row))
+
+    def connect_project_by_repo(
+        self,
+        *,
+        repo_slug: str,
+        canonical_url: str,
+        default_name: str,
+        default_branch: str,
+        human_id: str,
+    ) -> tuple[ProjectRead, bool]:
+        """Return an existing project matching ``repo_slug`` or create one for admins."""
+        created_at = timestamp(self.clock())
+        with self.repository.transaction(immediate=True) as connection:
+            human = connection.execute(
+                "SELECT is_admin FROM humans WHERE id = ?",
+                (human_id,),
+            ).fetchone()
+            if human is None:
+                raise NotFoundError("authenticated human does not exist")
+            is_admin = bool(human["is_admin"])
+            rows = connection.execute(
+                "SELECT id, name, repo_url, default_branch, created_at FROM projects WHERE repo_url IS NOT NULL ORDER BY created_at ASC, id ASC"
+            ).fetchall()
+            matching = [row for row in rows if self._repository_slug(row["repo_url"]) == repo_slug]
+            if len(matching) > 1:
+                raise ConflictError(
+                    f"GitHub repository {repo_slug!r} is associated with multiple projects"
+                )
+            if matching:
+                existing = matching[0]
+                is_member = (
+                    connection.execute(
+                        "SELECT 1 FROM project_members WHERE project_id = ? AND human_id = ?",
+                        (existing["id"], human_id),
+                    ).fetchone()
+                    is not None
+                )
+                if not is_member:
+                    if not is_admin:
+                        raise ForbiddenError("human is not a member of this project")
+                    connection.execute(
+                        """INSERT OR IGNORE INTO project_members
+                           (project_id, human_id, granted_by, granted_at) VALUES (?, ?, ?, ?)""",
+                        (existing["id"], human_id, human_id, created_at),
+                    )
+                return ProjectRead(**dict(existing)), False
+
+            if not is_admin:
+                raise ForbiddenError("only an administrator can connect a new repository")
+            project_id = new_id("p")
+            connection.execute(
+                """INSERT INTO projects (id, name, repo_url, default_branch, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (project_id, default_name, canonical_url, default_branch, created_at),
+            )
+            connection.execute(
+                """INSERT INTO project_members (project_id, human_id, granted_by, granted_at)
+                   VALUES (?, ?, ?, ?)""",
+                (project_id, human_id, human_id, created_at),
+            )
+            self._append_event(
+                connection,
+                project_id,
+                "project.created",
+                None,
+                None,
+                {"name": default_name, "repo_url": canonical_url, "source": "github_connect"},
+                created_at,
+            )
+            return (
+                ProjectRead(
+                    id=project_id,
+                    name=default_name,
+                    repo_url=canonical_url,
+                    default_branch=default_branch,
+                    created_at=created_at,
+                ),
+                True,
+            )
+
+    def update_project_default_branch(self, project_id: str, default_branch: str) -> ProjectRead:
+        with self.repository.transaction(immediate=True) as connection:
+            self._require_project(connection, project_id)
+            connection.execute(
+                "UPDATE projects SET default_branch = ? WHERE id = ?",
+                (default_branch, project_id),
+            )
+            row = connection.execute(
+                "SELECT id, name, repo_url, default_branch, created_at FROM projects WHERE id = ?",
+                (project_id,),
+            ).fetchone()
+        return ProjectRead(**dict(row))
 
     def add_project_member(
         self,
@@ -1133,14 +1269,44 @@ class CoreService:
                     suggestion="Choose non-overlapping paths or ask the claim owner before editing.",
                 )
 
+            # A request needing approval must never suspend an existing lease.
+            # Reuse only an identical pending request or explicitly approved scope.
+            protected_match = None
+            if pending_paths:
+                candidates = connection.execute(
+                    """SELECT c.id, c.status, c.intent, c.task, c.branch, c.base_sha
+                       FROM claims c WHERE c.project_id = ? AND c.agent_id = ?
+                       AND (c.status = 'pending_approval' OR (c.status = 'active' AND EXISTS (
+                           SELECT 1 FROM events e WHERE e.project_id = c.project_id
+                           AND e.claim_id = c.id AND e.type = 'claim.approved'
+                       ))) ORDER BY c.status, c.created_at""",
+                    (request.project_id, request.agent_id),
+                ).fetchall()
+                for candidate in candidates:
+                    if any(candidate[key] != getattr(request, key)
+                           for key in ("intent", "task", "branch", "base_sha")):
+                        continue
+                    held_paths = connection.execute(
+                        "SELECT path, mode FROM claim_paths WHERE claim_id = ?", (candidate["id"],)
+                    ).fetchall()
+                    if {(p["path"], p["mode"]) for p in held_paths} == {
+                        (path, request.mode.value) for path in request.paths
+                    }:
+                        protected_match = candidate["id"]
+                        if candidate["status"] == "active":
+                            pending_paths = []
+                        break
+
             active_agent_claims = connection.execute(
                 """SELECT c.id, c.lease_expires_at
                    FROM claims c WHERE c.project_id = ? AND c.agent_id = ? AND c.status = 'active'
                    ORDER BY c.created_at""",
                 (request.project_id, request.agent_id),
             ).fetchall()
-            matching_claim_ids: list[str] = []
+            matching_claim_ids: list[str] = [protected_match] if protected_match else []
             for claim_row in active_agent_claims:
+                if pending_paths or protected_match:
+                    break
                 claim_paths = connection.execute(
                     "SELECT path, mode FROM claim_paths WHERE claim_id = ?",
                     (claim_row["id"],),
@@ -1795,7 +1961,10 @@ class CoreService:
         parts = [part for part in path.strip("/").split("/") if part]
         if len(parts) < 2:
             return None
-        owner, repository = parts[-2:]
+        if len(parts) >= 4 and parts[2] == "tree":
+            owner, repository = parts[0], parts[1]
+        else:
+            owner, repository = parts[-2:]
         if repository.endswith(".git"):
             repository = repository[:-4]
         if not owner or not repository or any(char in owner + repository for char in "?#"):

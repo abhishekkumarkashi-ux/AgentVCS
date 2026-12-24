@@ -18,8 +18,9 @@
   - Git commands use `subprocess.run` with explicit argument arrays (`shell=False`), `--end-of-options`, and `GIT_TERMINAL_PROMPT=0`.
 - **HTTP & Dashboard Hardening:**
   - Security headers on all responses: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, and `Cache-Control: no-store` on non-static routes.
-  - Strict CSP on `/dashboard`: `default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`.
-  - Dashboard keeps bearer tokens in page memory only (never `localStorage`, URLs, or cookies).
+  - Strict CSP on all dashboard pages including `/dashboard`: `default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`.
+  - The dashboard sends a bearer token to `POST /dashboard/session` and clears the input after successful authentication. The browser stores only a random HttpOnly, SameSite=Strict session cookie and sends a separate per-session nonce in the `X-Dashboard-Session` header. Use HTTPS in deployment so the server sets Secure. Configure trusted proxy forwarding for the correct HTTPS scheme.
+  - Browser sessions expire after one hour. The process keeps up to 1,024 entries with token IDs and rechecks revocation and privileges. Browser access is limited to the registered routes in `server/api/dashboard.py`. Sign-out invalidates the shared browser session, including other tabs.
   - Event/notice/dashboard payloads redact credential keys and URL userinfo (`sanitize_dashboard_value`).
   - `OSError` and unhandled exceptions do not leak internal filesystem paths or stack traces to HTTP callers.
 - **Prompt-Injection Trust Boundary:** Situational briefs segregate project- and agent-authored prose into a labeled untrusted JSON block (`content_trust: "untrusted_project_text"`) with explicit `content_safety` metadata.

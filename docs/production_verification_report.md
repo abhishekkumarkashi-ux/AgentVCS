@@ -2,13 +2,14 @@
 
 **Verification date:** 2026-12-13
 **Application:** Fly.io app `agentvcs`, region `iad`
-**Purpose:** Record the verified production baseline for the production repair branch.
+**Purpose:** Record the verified production baseline for the production repair branch and the public-readiness release.
 
 ## Deployment and service
 
-- The production image deployed was `agentvcs:deployment-01M9NWT28Q239YF9BAW2GT4ZAW`.
+- The production image before the public-readiness deployment was `agentvcs:deployment-01M9NWT28Q239YF9BAW2GT4ZAW` (release v3). The public-readiness deployment completed as release v4 with image `registry.fly.io/agentvcs:deployment-01M9P2P89Z1YN2XMXSZ73G788M`.
 - The service listens on port `8080`; `fly.toml` routes HTTPS traffic to that port and checks `/readyz`.
-- `/healthz`, `/readyz`, the dashboard, and its static JavaScript and stylesheet returned HTTP 200 after deployment and after restart. `/readyz` reported the database as healthy. `/docs` returned 404 in production.
+- Immediately after release v4, `/healthz`, `/readyz`, and `/dashboard` returned HTTP 200; `/` returned HTTP 302 with `Location: /dashboard`. The machine status showed machine `8745410b607128` started and healthy (1/1), with the existing volume attached. The static asset and readiness-body follow-up could not be confirmed in this session.
+- A later direct probe from this workspace could not establish a connection to `agentvcs.fly.dev`. The latest read-only Fly status query shows app status `suspended` and machine `8745410b607128` stopped under the configured auto-stop policy; its health-check warning says the machine has not started. The encrypted volume remains attached. Current endpoint reachability is therefore not verified while the machine is stopped. Do not treat the immediate post-deployment checks as a current availability check. `/docs` returned 404 in the earlier production verification.
 - Missing or invalid authentication returned HTTP 401 as expected.
 - The user confirmed CLI login, administrator listing, dashboard authentication, and live updates after deployment and restart.
 
@@ -43,7 +44,7 @@
 - PostgreSQL 16 integration/scalability CI suite: **15 passed**.
 - Docker CI checks passed: both Compose configs validated, image built, the updated Caddyfile validated, and a disposable production-profile container returned health 200, readiness 200, root 302 to `/dashboard`, and dashboard 200.
 - Current npm audit: **0 vulnerabilities** after updating the Task Manager frontend to Vite `^6.4.6` and `@vitejs/plugin-react` `^4.7.0`. Python `pip-audit` found no known vulnerabilities in installed third-party dependencies; the editable local `agentvcs` package is not a PyPI package and is not covered by that database query.
-- No production deployment, database operation, or push was performed during this hardening pass.
+- Release v4 was deployed after approval. No database migration, reset, or data modification was performed as part of this deployment. The branch commit was pushed after approval; the pre-existing `v0.1.0` tag was not modified.
 
 ## Security and public-readiness findings
 
@@ -61,7 +62,7 @@ The earlier baseline run at commit `4f19017` recorded **168 passed, 3 skipped**.
 ## Public readiness hardening work
 
 - The local application code now defines `GET /` as a fixed HTTP 302 redirect to `/dashboard`; a regression test checks the redirect, destination, dashboard, liveness, and readiness routes.
-- This code change has not been deployed to Fly.io. The deployed production release may continue to return the previous root 404 until a separate approved deployment is completed. The dashboard and existing health routes had been verified independently.
+- This code change is included in production release v4. The post-deployment root probe returned 302 to `/dashboard`; a later probe from this workspace could not connect, so present reachability needs a fresh check from an environment with Fly access.
 - The Fly SQLite backup command and off-volume download procedure are documented in `BACKUP_RESTORE.md`. No new production backup was created or copied off the volume during this work.
 - Container port references in local Compose, production Compose, and Caddy have been aligned with the Docker image's port `8080`.
 

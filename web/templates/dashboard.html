@@ -3,298 +3,101 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentVCS dashboard</title>
+  <title>{{ nav[page] }} · AgentVCS</title>
   <link rel="stylesheet" href="/static/styles.css">
   <script defer src="/static/dashboard.js"></script>
 </head>
-<body>
+<body data-session="{{ nonce }}" data-page="{{ page }}">
   <header class="topbar">
-    <div>
-      <p class="eyebrow">AIR-TRAFFIC CONTROL FOR AI CODING AGENTS</p>
-      <h1>AgentVCS <span>Coordination dashboard</span></h1>
+    <a class="brand" href="/dashboard" data-page>
+      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.7"><path d="M7 9v14m0-3c0-8 17-2 17-11"/><circle cx="7" cy="6" r="3"/><circle cx="24" cy="6" r="3"/><circle cx="7" cy="26" r="3"/></svg>AgentVCS
+    </a>
+    <div class="topbar-actions">
+      <label id="project-switcher-wrap" class="compact-label project-switcher" hidden>
+        <select id="project-select" aria-label="Switch project"></select>
+      </label>
+      <div id="connection" class="connection">Not connected</div>
+      <button id="sign-out-button" type="button" class="secondary ghost" hidden>Sign out</button>
     </div>
-    <div id="connection" class="connection">Not connected</div>
   </header>
 
   <main>
-    <section class="panel access-panel" aria-labelledby="access-heading">
-      <div>
-        <p class="eyebrow">PRIVATE PROJECT DATA</p>
-        <h2 id="access-heading">Connect to a project</h2>
-        <p class="muted">Use your AgentVCS bearer token. It stays in this page's memory and is not saved.</p>
+    <section id="access-panel" aria-labelledby="access-heading">
+      <div class="hero">
+        <p class="eyebrow">AGENT COORDINATION</p>
+        <h1>One repository.<br><span>Many agents.</span></h1>
+        <p>See who’s editing what, catch overlapping claims and review merge risks before changes land.</p>
+        {% include "branches.html" %}
       </div>
-      <form id="connect-form" class="connect-form">
-        <label>Project ID<input id="project-id" required autocomplete="off"></label>
-        <label>Bearer token<input id="token" required type="password" autocomplete="off"></label>
-        <button type="submit">Connect</button>
-      </form>
+      <div class="panel access-card">
+        <h2 id="access-heading">Open a project</h2>
+        <p class="muted">Connect a GitHub repository or browse your projects with an AgentVCS token.</p>
+        <form id="connect-form" class="connect-form">
+          <label>GitHub repository <input id="repo-url" placeholder="owner/repository or GitHub URL" autocomplete="off"></label>
+          <label>Bearer token<input id="token" required type="password" autocomplete="off" placeholder="Enter your AgentVCS token"></label>
+          <button id="connect-submit" type="submit">Open project <span aria-hidden="true">→</span></button>
+          <button id="browse-projects-button" type="button" class="secondary">Browse my projects</button>
+          <div id="project-list" hidden></div>
+          <details class="advanced-connect">
+            <summary>Use a project ID</summary>
+            <label>Project ID<input id="project-id" placeholder="p_…" autocomplete="off"></label>
+          </details>
+        </form>
+        <small>Opening a GitHub repository syncs and analyzes its checkout. Your browser session lasts one hour.</small>
+      </div>
     </section>
-
     <p id="status" class="status" role="status" aria-live="polite"></p>
-
     <section id="workspace" class="workspace" hidden>
-      <div class="summary-grid">
-        <article class="metric panel"><span>Project</span><strong id="project-name">—</strong><small id="repo-name">—</small></article>
-        <article class="metric panel"><span>Active agents</span><strong id="agent-count">0</strong><small>Seen in the last five minutes</small></article>
-        <article class="metric panel"><span>Active claims</span><strong id="claim-count">0</strong><small>Current project leases</small></article>
-        <article class="metric panel"><span>Latest analysis</span><strong id="analysis-count">Not analyzed</strong><small id="analysis-time">Static cross-language analysis</small></article>
-        <article class="metric panel"><span>Coordination</span><strong id="coordination-status">—</strong><small>Claims, notices, and contract status</small></article>
-      </div>
+      <nav aria-label="Project">
+        {% for key, title in nav.items() %}
+        <a data-page href="/dashboard{{ '/' + key if key != 'board' else '' }}"{% if page == key %} aria-current="page"{% endif %}>{{ title }}</a>
+        {% endfor %}
+      </nav>
+      <h1>{{ nav[page] }}</h1>
+      <section class="panel repo-bar">
+        <div class="repo-meta">
+          <strong id="repo-heading" class="repo-heading">—</strong>
+          <a id="repo-link" class="repo-chip" href="#" target="_blank" rel="noopener noreferrer" hidden>—</a>
+          <span id="repo-branch" class="pill branch-pill" hidden>main</span>
+          <span id="sync-status" class="pill" hidden>synced</span>
+        </div>
+        <div class="inline-controls">
+          <button id="sync-repo-button" type="button" class="secondary">Sync repo</button>
+          <button id="toggle-quick-connect" type="button" class="secondary">MCP &amp; CLI setup</button>
+          <button id="switch-repo-button" type="button" class="secondary ghost">Connect another repo</button>
+        </div>
+      </section>
 
-      <div class="columns">
-        <section class="panel">
-          <div class="section-heading"><div><p class="eyebrow">PRESENCE</p><h2>Agent monitor</h2></div></div>
-          <div id="agents" class="item-list"></div>
-        </section>
-        <section class="panel">
-          <div class="section-heading"><div><p class="eyebrow">LEASES</p><h2>Claims monitor</h2></div></div>
-          <div id="claims" class="item-list"></div>
-        </section>
-      </div>
-
-      <section class="panel">
+      <section id="quick-connect" class="panel quick-connect" hidden>
         <div class="section-heading">
-          <div><p class="eyebrow">STATIC ANALYSIS</p><h2>Dependency graph</h2></div>
-          <div class="inline-controls">
-            <label class="compact-label">Language
-              <select id="graph-language-filter">
-                <option value="">All languages</option>
-                <option value="python">Python</option>
-                <option value="javascript">JavaScript</option>
-                <option value="jsx">JSX</option>
-                <option value="typescript">TypeScript</option>
-                <option value="tsx">TSX</option>
-                <option value="openapi">OpenAPI</option>
-              </select>
-            </label>
-            <label class="compact-label">Edge type
-              <select id="graph-dependency-filter">
-                <option value="">All dependencies</option>
-                <option value="import">import</option>
-                <option value="from_import">from_import</option>
-                <option value="type_import">type_import</option>
-                <option value="re_export">re_export</option>
-                <option value="component_usage">component_usage</option>
-                <option value="consumes_endpoint">consumes_endpoint</option>
-                <option value="implements_endpoint">implements_endpoint</option>
-                <option value="uses_schema">uses_schema</option>
-              </select>
-            </label>
-            <button id="analyze-button" type="button" class="secondary">Analyze repository</button>
+          <div>
+            <p class="eyebrow">READY TO CONNECT</p>
+            <h2>Connect AI coding agents to this repository</h2>
           </div>
+          <button id="close-quick-connect" type="button" class="secondary ghost">Hide</button>
         </div>
-        <p class="muted">Static imports, TypeScript/JS modules, and OpenAPI bindings indicate possible dependencies, not proof of runtime execution.</p>
-        <p id="graph-summary" class="muted">Analyze the repository to inspect language coverage and unresolved references.</p>
-        <p id="graph-warning" class="muted" hidden></p>
-        <div id="graph" class="graph" role="img" aria-label="Repository dependency graph"></div>
-        <details>
-          <summary>Inspect a file's dependencies</summary>
-          <form id="dependencies-form" class="inline-form">
-            <label>Repository-relative path<input id="dependency-path" placeholder="backend/routes.py" required></label>
-            <button type="submit" class="secondary">Inspect</button>
-          </form>
-          <pre id="dependency-results" class="results">Select a file to see its direct imports, API bindings, and dependents.</pre>
-        </details>
-        <details>
-          <summary>Calculate blast radius</summary>
-          <form id="blast-form" class="inline-form">
-            <label>Changed paths (one per line)<textarea id="changed-paths" rows="2" placeholder="backend/schemas.py" required></textarea></label>
-            <label class="depth-label">Depth<input id="blast-depth" type="number" min="1" max="20" value="5"></label>
-            <button type="submit" class="secondary">Calculate</button>
-          </form>
-          <pre id="blast-results" class="results">Enter changed file paths to calculate cross-language direct and indirect dependents.</pre>
-        </details>
-      </section>
-
-      <div class="columns">
-        <section class="panel">
-          <div class="section-heading"><div><p class="eyebrow">OPENAPI MAPPING</p><h2>API endpoint consumers</h2></div></div>
-          <div id="api-consumers" class="item-list"></div>
-        </section>
-        <section class="panel">
-          <div class="section-heading"><div><p class="eyebrow">CONTRACT IMPACT</p><h2>Compatibility &amp; affected claims</h2></div></div>
-          <div id="contract-compatibility" class="item-list"></div>
-        </section>
-      </div>
-
-      <div class="columns">
-        <section class="panel">
-          <div class="section-heading"><div><p class="eyebrow">PUBLIC INTERFACES</p><h2>Contract changes</h2></div></div>
-          <div id="contracts" class="item-list"></div>
-        </section>
-        <section class="panel">
-          <div class="section-heading"><div><p class="eyebrow">AUTHENTICATED HUMAN</p><h2>Agent inbox</h2></div></div>
-          <div id="inbox" class="item-list"></div>
-        </section>
-      </div>
-
-      <section class="panel">
-        <div class="section-heading"><div><p class="eyebrow">PREDICTIVE COORDINATION</p><h2>Merge forecast and coordination risks</h2></div></div>
-        <form id="forecast-form" class="inline-form">
-          <label>Source branch<input id="forecast-source" required autocomplete="off" placeholder="feature/my-change"></label>
-          <label>Target branch<input id="forecast-target" autocomplete="off" placeholder="default branch"></label>
-          <button type="submit" class="secondary">Forecast merge</button>
-        </form>
-        <div class="columns intelligence-columns">
-          <div>
-            <h3>Recent forecasts</h3>
-            <div id="forecasts" class="item-list"></div>
-          </div>
-          <div>
-            <div class="section-heading">
-              <h3>Coordination risks</h3>
-              <div class="inline-controls">
-                <label class="compact-label">Agent
-                  <select id="risk-agent-filter">
-                    <option value="">All agents</option>
-                  </select>
-                </label>
-                <label class="compact-label">Severity
-                  <select id="risk-severity-filter">
-                    <option value="">All severities</option>
-                    <option value="critical">critical</option>
-                    <option value="high">high</option>
-                    <option value="medium">medium</option>
-                    <option value="low">low</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-            <div id="coordination-risks" class="item-list"></div>
-          </div>
+        <p class="muted">Provide your own <code>AGENTVCS_TOKEN</code> in the agent's environment. Tokens are never embedded in these snippets.</p>
+        <div class="snippet-grid">
+          <article class="snippet-card">
+            <div class="snippet-head"><strong>CLI quickstart (Linux / macOS)</strong><button type="button" class="secondary copy-btn" data-copy-target="snippet-cli">Copy</button></div>
+            <pre id="snippet-cli" class="results"></pre>
+          </article>
+          <article class="snippet-card">
+            <div class="snippet-head"><strong>OpenAI Codex CLI (<code>.codex/config.toml</code>)</strong><button type="button" class="secondary copy-btn" data-copy-target="snippet-codex">Copy</button></div>
+            <pre id="snippet-codex" class="results"></pre>
+          </article>
+          <article class="snippet-card">
+            <div class="snippet-head"><strong>Claude Code (<code>claude mcp add</code>)</strong><button type="button" class="secondary copy-btn" data-copy-target="snippet-claude">Copy</button></div>
+            <pre id="snippet-claude" class="results"></pre>
+          </article>
+          <article class="snippet-card">
+            <div class="snippet-head"><strong>VS Code / Copilot (<code>.vscode/mcp.json</code>)</strong><button type="button" class="secondary copy-btn" data-copy-target="snippet-vscode">Copy</button></div>
+            <pre id="snippet-vscode" class="results"></pre>
+          </article>
         </div>
       </section>
 
-      <div class="columns">
-        <section class="panel">
-          <div class="section-heading"><div><p class="eyebrow">RECORDED EVIDENCE</p><h2>Agent reliability</h2></div></div>
-          <form id="reliability-form" class="inline-form">
-            <label>Agent ID<input id="reliability-agent" required autocomplete="off" placeholder="Copy from agent monitor"></label>
-            <label>Period (days)<input id="reliability-period" type="number" min="1" max="3650" value="90"></label>
-            <button type="submit" class="secondary">Review evidence</button>
-          </form>
-          <pre id="reliability-results" class="results">Reliability is based on recorded events; no score is inferred without scored evidence.</pre>
-        </section>
-        <section class="panel">
-          <div class="section-heading"><div><p class="eyebrow">HISTORICAL STATE</p><h2>Event replay</h2></div></div>
-          <form id="replay-form" class="inline-form">
-            <label>Through event ID (optional)<input id="replay-event-id" type="number" min="1" placeholder="Latest event"></label>
-            <button type="submit" class="secondary">Reconstruct</button>
-          </form>
-          <pre id="replay-results" class="results">Reconstruct project state from the immutable, sequenced event log.</pre>
-        </section>
-      </div>
-
-      <section class="panel" id="orchestration-center">
-        <div class="section-heading">
-          <div><p class="eyebrow">PHASE 11 ORCHESTRATION CENTER</p><h2>Autonomous task plans, scheduling &amp; governance</h2></div>
-          <div class="inline-controls">
-            <label class="compact-label">Agent
-              <select id="orch-agent-filter">
-                <option value="">All agents</option>
-              </select>
-            </label>
-            <label class="compact-label">Status
-              <select id="orch-status-filter">
-                <option value="">All statuses</option>
-                <option value="ready">ready</option>
-                <option value="assigned">assigned</option>
-                <option value="in_progress">in_progress</option>
-                <option value="blocked">blocked</option>
-                <option value="review">review</option>
-                <option value="completed">completed</option>
-                <option value="failed">failed</option>
-                <option value="proposed">proposed</option>
-              </select>
-            </label>
-            <label class="compact-label">Priority
-              <select id="orch-priority-filter">
-                <option value="">All priorities</option>
-                <option value="high">High (&gt;= 80)</option>
-                <option value="medium">Medium (50–79)</option>
-                <option value="low">Low (&lt; 50)</option>
-              </select>
-            </label>
-            <label class="compact-label">Risk
-              <select id="orch-risk-filter">
-                <option value="">All risks</option>
-                <option value="critical">critical</option>
-                <option value="high">high</option>
-                <option value="medium">medium</option>
-                <option value="low">low</option>
-              </select>
-            </label>
-            <label class="compact-label">Language
-              <select id="orch-language-filter">
-                <option value="">All languages</option>
-                <option value="python">Python</option>
-                <option value="javascript">JavaScript</option>
-                <option value="typescript">TypeScript/TSX</option>
-              </select>
-            </label>
-          </div>
-        </div>
-        <form id="orch-plan-form" class="inline-form">
-          <label>Development goal<input id="orch-goal-input" required autocomplete="off" placeholder="Build priority tasks backend API, frontend UI, and tests"></label>
-          <button type="submit" class="secondary">Generate plan</button>
-        </form>
-        <p id="orch-plan-summary" class="muted">Submit a goal to decompose tasks cleanly. Execution requires explicit admin approval.</p>
-        <div id="orchestration-dag" class="graph" role="img" aria-label="Task dependency graph"></div>
-        <div class="columns intelligence-columns">
-          <div>
-            <h3>Execution plans &amp; tasks</h3>
-            <div id="orchestration-plans" class="item-list"></div>
-            <div id="orchestration-tasks" class="item-list"></div>
-          </div>
-          <div>
-            <h3>Agent capabilities &amp; assignment recommendations</h3>
-            <div id="orchestration-capabilities" class="item-list"></div>
-            <div id="orchestration-recommendations" class="item-list"></div>
-          </div>
-        </div>
-        <div class="columns intelligence-columns">
-          <div>
-            <h3>Human approval queue</h3>
-            <div id="orchestration-approvals" class="item-list"></div>
-          </div>
-          <div>
-            <h3>Stalled task recovery &amp; integration risks</h3>
-            <div id="orchestration-recovery" class="item-list"></div>
-            <div id="orchestration-risks" class="item-list"></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel">
-        <div class="section-heading">
-          <div><p class="eyebrow">SEQUENCED EVENT LOG</p><h2>Collaboration timeline &amp; live activity</h2></div>
-          <div class="inline-controls">
-            <label class="compact-label">Agent
-              <select id="timeline-agent-filter">
-                <option value="">All agents</option>
-              </select>
-            </label>
-            <label class="compact-label">Category
-              <select id="timeline-category-filter">
-                <option value="">All events</option>
-                <option value="claims">Claims &amp; leases</option>
-                <option value="conflicts">Contested &amp; failures</option>
-                <option value="contracts">Contracts &amp; notices</option>
-                <option value="decisions">Decisions &amp; verification</option>
-              </select>
-            </label>
-            <label class="compact-label">Order
-              <select id="timeline-order">
-                <option value="asc">Chronological (oldest first)</option>
-                <option value="desc">Newest first</option>
-              </select>
-            </label>
-            <button id="refresh-button" type="button" class="secondary">Refresh</button>
-          </div>
-        </div>
-        <p id="timeline-summary" class="muted">Showing recorded project events in sequence order.</p>
-        <ol id="events" class="timeline"></ol>
-      </section>
+      {% include page + ".html" %}
     </section>
   </main>
   <footer>Static analysis is advisory. It never executes project code or modifies source files.</footer>

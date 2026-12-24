@@ -76,13 +76,13 @@ def test_phase9_benchmark_smoke() -> None:
 def test_phase9_dashboard_timeline_controls(tmp_path: Path) -> None:
     app = create_app(str(tmp_path / "dash_p9.db"))
     with TestClient(app) as client:
-        html_resp = client.get("/dashboard")
+        html_resp = client.get("/dashboard/history")
         assert html_resp.status_code == 200
         assert 'id="timeline-agent-filter"' in html_resp.text
         assert 'id="timeline-category-filter"' in html_resp.text
         assert 'id="timeline-order"' in html_resp.text
         assert 'id="timeline-summary"' in html_resp.text
 
-        js_resp = client.get("/static/dashboard.js")
+        js_resp = client.get("/static/history.js")
         assert js_resp.status_code == 200
         assert "renderTimeline" in js_resp.text

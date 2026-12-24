@@ -150,11 +150,9 @@ detect interface changes independently of body-only changes. Blast-radius report
 walk reverse import edges with a depth cap and cycle protection. Relevant notices
 use the existing notice and event tables and deduplicate by snapshot/agent.
 
-The dashboard is a Jinja2 page with local SVG/CSS/JavaScript. REST data and the event
-stream require bearer authentication and project membership. SSE polls the durable
-project event log with a bounded page size and replays after `Last-Event-ID`; it has
-no per-client in-memory event queue. If SSE is disconnected, the dashboard can
-refresh through REST.
+The FastAPI page router renders a shared Jinja2 layout plus the selected page template. The page key comes from a fixed registry. The shared browser script handles authentication, project selection, setup snippets and live updates. Each page loads its own JavaScript module and receives the latest overview through its render function. Ordinary links load complete documents and carry only the project ID.
+
+The authenticated SSE reader resumes with `Last-Event-ID`. Events arriving during a refresh queue a follow-up read. The board also refreshes once per minute while visible. Its countdown is advisory. Server time determines lease validity. The overview reports pending protected claims separately from active leases.
 
 ## Phase 5 predictive coordination and replay
 

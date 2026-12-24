@@ -173,3 +173,10 @@
   with integrity and foreign-key verification.
 - Container hardening: `compose.yaml` uses `read_only: true`, `cap_drop: [ALL]`,
   `no-new-privileges:true`, `/tmp` `tmpfs`, UID/GID `10001`, and `/readyz` healthchecks.
+
+## Multi-page coordination dashboard
+
+- Keep the existing FastAPI process, Jinja2 and local SVG/JavaScript. Native modules let each page load its own controls without adding a build pipeline or relaxing CSP.
+- Use an opaque, one-hour browser session to preserve authentication across full document loads. Sessions are process-local. Deploy with one worker or sticky routing. A shared session store would be needed for seamless failover.
+- Keep a pending protected extension independent of the agent's active lease. Reuse an identical pending request or an explicitly approved identical request. Changed scope requires a fresh review.
+- Separate read-only checkout discovery from task execution. The SQLite sync default is available for analysis and forecasts. Validation retains the explicit checkout configuration requirement.

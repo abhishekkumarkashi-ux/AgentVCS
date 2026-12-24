@@ -1,0 +1,20 @@
+<div class="summary-grid">
+        <article class="metric panel"><span>Awaiting approval</span><strong id="pending-count">0</strong><small>Protected claims</small></article>
+        <article class="metric panel"><span>Active agents</span><strong id="agent-count">0</strong><small>Seen in the last five minutes</small></article>
+        <article class="metric panel"><span>Active claims</span><strong id="claim-count">0</strong><small>Current project leases</small></article>
+        <article class="metric panel"><span>Latest analysis</span><strong id="analysis-count">Not analyzed</strong><small id="analysis-time">Static cross-language analysis</small></article>
+        <article class="metric panel"><span>Coordination</span><strong id="coordination-status">—</strong><small>Claims, notices, and contract status</small></article>
+      </div>
+
+      <div class="columns">
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">PRESENCE</p><h2>Agent monitor</h2></div></div>
+          <div id="agents" class="item-list"></div>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">LEASES</p><h2>Claims monitor</h2></div></div>
+          <label class="search">Filter claims<input id="claim-search" type="search" placeholder="Path, owner or intent"></label><div id="claims" class="item-list"></div>
+        </section>
+      </div>
+
+      <section class="panel pulse"><div class="section-heading"><h2>Latest activity</h2><a href="/dashboard/history" data-page>View timeline →</a></div><div id="recent-events"></div></section>

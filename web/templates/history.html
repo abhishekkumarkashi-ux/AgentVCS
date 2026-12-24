@@ -1,0 +1,49 @@
+<section class="panel">
+        <div class="section-heading">
+          <div><p class="eyebrow">SEQUENCED EVENT LOG</p><h2>Collaboration timeline &amp; live activity</h2></div>
+          <div class="inline-controls">
+            <label class="compact-label">Agent
+              <select id="timeline-agent-filter">
+                <option value="">All agents</option>
+              </select>
+            </label>
+            <label class="compact-label">Category
+              <select id="timeline-category-filter">
+                <option value="">All events</option>
+                <option value="claims">Claims &amp; leases</option>
+                <option value="conflicts">Contested &amp; failures</option>
+                <option value="contracts">Contracts &amp; notices</option>
+                <option value="decisions">Decisions &amp; verification</option>
+              </select>
+            </label>
+            <label class="compact-label">Order
+              <select id="timeline-order">
+                <option value="asc">Chronological (oldest first)</option>
+                <option value="desc" selected>Newest first</option>
+              </select>
+            </label>
+            <button id="refresh-button" type="button" class="secondary">Refresh</button>
+          </div>
+        </div>
+        <p id="timeline-summary" class="muted">Showing recorded project events in sequence order.</p>
+        <label class="search">Search recent events<input type="search" id="event-search" placeholder="Event, actor or payload"></label><ol id="events" class="timeline"></ol>
+      </section>
+<div class="columns">
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">RECORDED EVIDENCE</p><h2>Agent reliability</h2></div></div>
+          <form id="reliability-form" class="inline-form">
+            <label>Agent ID<input id="reliability-agent" required autocomplete="off" placeholder="Copy from agent monitor"></label>
+            <label>Period (days)<input id="reliability-period" type="number" min="1" max="3650" value="90"></label>
+            <button type="submit" class="secondary">Review evidence</button>
+          </form>
+          <pre id="reliability-results" class="results">Reliability is based on recorded events; no score is inferred without scored evidence.</pre>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">HISTORICAL STATE</p><h2>Event replay</h2></div></div>
+          <label>Recent event<input type="range" id="scrubber" min="0" max="0" disabled></label><form id="replay-form" class="inline-form">
+            <label>Through event ID (optional)<input id="replay-event-id" type="number" min="1" placeholder="Latest event"></label>
+            <button type="submit" class="secondary">Reconstruct</button>
+          </form>
+          <pre id="replay-results" class="results">Reconstruct project state from the immutable, sequenced event log.</pre>
+        </section>
+      </div>
