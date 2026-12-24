@@ -21,7 +21,7 @@ AgentVCS sits on top of Git as a shared claims ledger, enforcement layer, and co
 | **Predictive intelligence** | `server/intelligence/service.py` | Read-only `git merge-tree` merge forecasting, event-derived reliability evidence, bounded historical replay (up to 5,000 events), situational briefs |
 | **CLI** | `cli/main.py`, `cli/client.py`, `cli/verification.py`, `cli/hooks.py` | `avcs` Typer CLI for bootstrap (`init`), token/admin management, DB backup/restore/diagnostics, Git verification, and hooks |
 | **MCP stdio adapter** | `agentvcs_mcp/server.py`, `agentvcs_mcp/config.py` | Official MCP SDK (`mcp>=1,<2`) stdio server delegating to the authenticated REST API; binds project and agent identity at startup |
-| **Dashboard** | `web/templates/dashboard.html`, `web/static/` | Jinja2 + vanilla JS/SVG UI with in-memory token handling, REST refresh, and `Last-Event-ID` SSE updates |
+| **Dashboard** | `server/api/dashboard.py`, `web/templates/`, `web/static/` | Five Jinja2 documents share a layout and session. Each imports its own JS module, with REST reads and `Last-Event-ID` SSE updates |
 
 ## Database Schema & Migrations
 

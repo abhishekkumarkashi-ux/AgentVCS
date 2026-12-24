@@ -1,0 +1,13 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "AgentVCS: Run locally",
+            "type": "process",
+            "command": "${workspaceFolder}/.venv-dev/Scripts/python.exe",
+            "args": ["run_dev.py"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": []
+        }
+    ]
+}

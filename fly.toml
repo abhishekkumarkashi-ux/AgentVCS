@@ -9,6 +9,7 @@ primary_region = 'iad'
 
 [env]
   AGENTVCS_ENV = 'production'
+  AGENTVCS_REPOSITORIES_ROOT = '/data/repositories'
 
 [[mounts]]
   source = 'data'

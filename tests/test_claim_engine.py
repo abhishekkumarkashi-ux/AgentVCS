@@ -7,7 +7,6 @@ from pydantic import ValidationError
 
 from server.models.schemas import (
     AgentCreate,
-    AgentCreate,
     ClaimCreate,
     ClaimResultStatus,
     ProtectedPathCreate,
@@ -452,3 +451,25 @@ def test_duplicate_project_rejected(ledger):
             ProjectCreate(name="local-only"),
             ledger["admin"]["id"],
         )
+
+
+def test_protected_extension_and_retry_keep_active_lease(ledger):
+    service = ledger["service"]
+    project_id = ledger["project"].id
+    human = ledger["human_one"]["id"]
+    service.add_protected_path(project_id, "db/")
+    initial = service.claim(claim_request(ledger, ledger["agent_one"], paths=["app.py"]), human)
+    request = claim_request(ledger, ledger["agent_one"], paths=["app.py", "db/schema.sql"])
+    pending = service.claim(request, human)
+    retry = service.claim(request, human)
+    assert pending.status == retry.status == ClaimResultStatus.NEEDS_APPROVAL
+    assert retry.reused and retry.claim_id == pending.claim_id != initial.claim_id
+    assert [c.id for c in service.list_claims(project_id, human_id=human).claims] == [initial.claim_id]
+    attempt = service.claim(
+        claim_request(ledger, ledger["agent_two"], paths=["app.py"]), ledger["human_two"]["id"]
+    )
+    assert attempt.status == ClaimResultStatus.CONTESTED
+    service.approve_claim(pending.claim_id, ledger["admin"]["id"])
+    renewed = service.claim(request, human)
+    assert renewed.claim_id == pending.claim_id
+    assert renewed.status == ClaimResultStatus.GRANTED

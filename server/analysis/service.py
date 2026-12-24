@@ -749,7 +749,11 @@ class AnalysisService:
         human_id: str,
         core_service: CoreService,
     ) -> dict[str, Any]:
-        claim_list = core_service.list_claims(project_id, human_id=human_id).claims
+        leases = core_service.list_claims(
+            project_id, statuses=["active", "pending_approval"], human_id=human_id
+        ).claims
+        claim_list = [claim for claim in leases if claim.status == "active"]
+        pending = [claim for claim in leases if claim.status == "pending_approval"]
         now = self.clock()
         with self.repository.read() as connection:
             self._require_project_member(connection, project_id, human_id)
@@ -796,6 +800,7 @@ class AnalysisService:
         project_record["repo_url"] = self._safe_repository_url(project_record["repo_url"])
         return {
             "project": project_record,
+            "pending_claims": pending,
             "active_agents": sum(item["activity"] == "active" for item in agent_records),
             "agents": agent_records,
             "claims": [claim.model_dump(mode="json") for claim in claim_list],
@@ -842,7 +847,7 @@ class AnalysisService:
             "coordination_status": (
                 "needs_attention"
                 if (
-                    unread_notice_count
+                    pending or unread_notice_count
                     or (
                         latest
                         and any(

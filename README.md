@@ -228,7 +228,7 @@ Defaults below come from server/config.py. Deployment files may set explicit val
 | AGENTVCS_RATE_LIMIT_PER_MINUTE | 600 in production; 0 otherwise | No | Per-process rate limit; 0 disables it. Not shared between machines. |
 | AGENTVCS_MAX_SSE_CONNECTIONS | 100 | No | Maximum concurrent event streams per application process. |
 | AGENTVCS_HTTP_TIMEOUT | 30.0 seconds | No | CLI HTTP timeout; minimum is one second. |
-| AGENTVCS_REPOSITORIES_ROOT | Unset | No | Root for operator-managed analysis checkouts, each at <root>/<project-id>. |
+| AGENTVCS_REPOSITORIES_ROOT | Unset | No | Checkout root. File-backed SQLite defaults to a sibling `repositories` directory for sync and analysis. |
 | AGENTVCS_GITHUB_WEBHOOK_SECRET | Unset | No | HMAC secret for GitHub webhooks. Production requires at least 16 characters when set. |
 | AGENTVCS_DB_POOL_MIN_SIZE | 1 | No | PostgreSQL connection-pool minimum. |
 | AGENTVCS_DB_POOL_MAX_SIZE | 20 | No | PostgreSQL connection-pool maximum. |
@@ -275,6 +275,9 @@ The executable entry point is avcs. Run avcs --help or avcs <command> --help for
 | avcs init | Initialize the database, administrator, and first project. |
 | avcs login | Validate the token against the configured API. |
 | avcs human create, avcs human list | Create and list human accounts. |
+| avcs connect | Connect a GitHub repository in one step (create or open project, sync checkout, and analyze). |
+| avcs project list | List projects accessible to the authenticated human. |
+| avcs project sync | Re-sync a project's GitHub repository checkout and optionally run analysis. |
 | avcs project register | Register a project. |
 | avcs project members, add-member, remove-member | Manage project membership. |
 | avcs agent register | Register or refresh an agent session. |
@@ -288,7 +291,7 @@ The executable entry point is avcs. Run avcs --help or avcs <command> --help for
 | avcs mcp doctor | Diagnose MCP configuration, API authentication, and agent binding. |
 | avcs doctor | Run local, database, API, auth, and MCP checks; --strict requires configured services. |
 
-There is no avcs project list command. Use the dashboard or project-scoped API endpoints to inspect projects.
+In the dashboard at `/dashboard`, paste your bearer token and a GitHub URL (or `owner/repo`) to open, sync, and analyze a project in one step.
 
 ## MCP integration
 
@@ -319,9 +322,23 @@ Real-client end-to-end verification is documented for Codex CLI. Claude Code and
 - Dashboard: [https://agentvcs.fly.dev/dashboard](https://agentvcs.fly.dev/dashboard)
 - Local: [http://127.0.0.1:8000/dashboard](http://127.0.0.1:8000/dashboard)
 
-Enter an existing project ID and a bearer token belonging to a project member. The dashboard keeps the token in page memory, not in the URL or local storage. It shows agent presence, claims, coordination status, activity, contracts, analysis, intelligence, risks, and orchestration views. Authenticated server-sent events provide live updates.
+Open `/dashboard` with your AgentVCS bearer token. Choose **Browse my projects**, enter an existing project ID, or connect a public GitHub repository. Opening a GitHub URL requests a checkout sync and static analysis.
 
-Repository analysis requires the server to have AGENTVCS_REPOSITORIES_ROOT configured and an operator-managed checkout at <root>/<project-id>. The API does not accept arbitrary filesystem paths from clients.
+| Page | Use |
+|---|---|
+| `/dashboard` | Find claims by path, agent or intent, check leases and review protected claims as an administrator |
+| `/dashboard/analysis` | Inspect the dependency graph, API consumers, contract changes, blast radius and inbox |
+| `/dashboard/forecast` | Compare branch pairs, select a matrix cell to prefill a forecast, and filter risks |
+| `/dashboard/tasks` | Create plans, review approvals and track task dependencies |
+| `/dashboard/history` | Search the 20 most recent events, select a replay point or enter an event ID, and inspect agent reliability |
+
+[Preview the entry page](docs/dashboard-entry.png) or [view the overview with sample data](docs/dashboard-overview.png).
+
+Navigation uses separate HTML documents. Share a page with `?project=<project-id>` to open the same project after authentication. Project membership is checked on the server. The browser exchanges the token for a one-hour session. Sign out on shared machines. Restarting the FastAPI process clears its sessions.
+
+For file-backed SQLite, sync, analysis and forecasts default to a `repositories` directory beside the configured database. Set `AGENTVCS_REPOSITORIES_ROOT` to override this location or when using PostgreSQL or in-memory SQLite. Each checkout lives under its project ID. Forecasts require available Git refs and sufficient history. A shallow, single-branch checkout may lack the requested branch or merge base. The matrix uses the last ten recorded forecasts and never performs a merge.
+
+For an optional local browser check, install Playwright and Chromium in the development environment, then run `python -m demo.dashboard_smoke`. Set `CHROME_PATH` to use an existing Chromium executable. The check creates a temporary database and Git repository and binds a server to loopback.
 
 ## Static analysis and intelligence
 
@@ -333,7 +350,7 @@ The analyzer does not execute source. Dynamic imports, computed URLs, reflection
 
 ## HTTP API
 
-Authenticated endpoints use Authorization: Bearer <token> and enforce project membership; administrator routes require an administrator. The GitHub webhook instead validates its configured HMAC signature. /healthz, /readyz, /, /dashboard, and /static/* are public. OpenAPI docs at /docs and /openapi.json are disabled by default in production and available in development unless disabled.
+CLI and MCP requests use `Authorization: Bearer <token>`. Dashboard requests can use a restricted browser session. Project endpoints enforce membership and administrator routes require an administrator. The GitHub webhook instead validates its configured HMAC signature. /healthz, /readyz, /, /dashboard, and /static/* are public. OpenAPI docs at /docs and /openapi.json are disabled by default in production and available in development unless disabled.
 
 | Area | Representative routes |
 |---|---|

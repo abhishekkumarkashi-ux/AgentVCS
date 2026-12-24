@@ -164,7 +164,7 @@ async function main() {
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
 
-    await cdp.send("Page.navigate", { url: `${baseUrl}/dashboard` });
+    await cdp.send("Page.navigate", { url: `${baseUrl}/dashboard/tasks` });
     await waitFor(() =>
       cdp.evalJS("document.readyState === 'complete' && Boolean(document.querySelector('#connect-form'))"),
     );

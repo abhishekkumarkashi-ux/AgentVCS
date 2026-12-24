@@ -131,6 +131,62 @@ def login() -> None:
     typer.echo(f"Authenticated as {identity['name']} ({role}, {identity['id']})")
 
 
+@app.command("connect")
+def connect_repo_cmd(
+    repo_url: Annotated[str, typer.Argument(help="GitHub repository URL or owner/repo")],
+    name: Annotated[str | None, typer.Option(help="Optional display name override")] = None,
+    branch: Annotated[str | None, typer.Option(help="Optional default branch override")] = None,
+    no_sync: Annotated[bool, typer.Option("--no-sync", help="Register/open project without cloning/fetching")] = False,
+    no_analyze: Annotated[bool, typer.Option("--no-analyze", help="Skip automatic static analysis after sync")] = False,
+) -> None:
+    """Connect a GitHub repository in one step (create/open project, sync, and analyze)."""
+    payload: dict[str, object] = {
+        "repo_url": repo_url,
+        "sync": not no_sync,
+        "auto_analyze": not no_analyze,
+    }
+    if name:
+        payload["name"] = name
+    if branch:
+        payload["default_branch"] = branch
+    try:
+        with _client() as client:
+            result = client.request("POST", "/projects/connect", json=payload, timeout=180.0)
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@project_app.command("list")
+def list_projects_cmd() -> None:
+    """List projects accessible to the authenticated human."""
+    try:
+        with _client() as client:
+            result = client.request("GET", "/projects")
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@project_app.command("sync")
+def sync_project_cmd(
+    project_id: Annotated[str, typer.Option(help="Project ID to sync from GitHub")],
+    no_analyze: Annotated[bool, typer.Option("--no-analyze", help="Skip automatic analysis after sync")] = False,
+) -> None:
+    """Fetch the project's GitHub repository and optionally run static analysis."""
+    try:
+        with _client() as client:
+            result = client.request(
+                "POST",
+                f"/projects/{project_id}/sync",
+                json={"auto_analyze": not no_analyze},
+                timeout=180.0,
+            )
+    except LedgerClientError as error:
+        _fail(error)
+    typer.echo(json.dumps(result, indent=2))
+
+
 @project_app.command("register")
 def register_project(
     name: Annotated[str, typer.Option()],

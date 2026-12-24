@@ -1,0 +1,19 @@
+<svg class="branches" viewBox="0 0 500 176" aria-hidden="true">
+  <defs>
+    <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#304355"/></pattern>
+    <linearGradient id="track" gradientUnits="userSpaceOnUse" x2="500"><stop stop-color="#162733"/><stop offset=".32" stop-color="#63ecd1"/><stop offset=".83" stop-color="#63ecd1"/><stop offset="1" stop-color="#162733"/></linearGradient>
+  </defs>
+  <rect width="500" height="176" fill="url(#dots)"/>
+  <g stroke-width="3" fill="#0a111b">
+    <path d="M0 86H500" stroke="url(#track)"/>
+    {% for y, x, color, label in [(30,58,'#ac96ff','api'),(142,128,'#62baff','web')] %}
+    <g stroke="{{ color }}">
+      <path fill="none" d="M{{ x }} 86c40 0 28 {{ y-86 }} 70 {{ y-86 }}h155c42 0 30 {{ 86-y }} 70 {{ 86-y }}"/>
+      {% for dx in [80,147,210] %}<circle cx="{{ x+dx }}" cy="{{ y }}" r="6"/>{% endfor %}
+    </g>
+    <text x="{{ x+246 }}" y="{{ y+5 }}" fill="{{ color }}">{{ label }}</text>
+    {% endfor %}
+    {% for x in [58,128,232,353,423] %}<circle cx="{{ x }}" cy="86" r="7" stroke="#63ecd1"/>{% endfor %}
+    <text x="245" y="72" fill="#63ecd1">main</text>
+  </g>
+</svg>

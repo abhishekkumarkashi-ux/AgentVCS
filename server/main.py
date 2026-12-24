@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from server.analysis.service import AnalysisService
+from server.api.dashboard import DashboardSessions, pages
 from server.api.orchestration_routes import orchestration_router
 from server.api.routes import router
 from server.config import database_path, load_and_validate_config
@@ -57,6 +58,7 @@ def create_app(database: str | None = None) -> FastAPI:
     rate_limiter = SlidingWindowRateLimiter(runtime_config.rate_limit_per_minute)
     application.state.runtime_config = runtime_config
     application.state.repository = repository
+    application.state.dashboard_sessions = DashboardSessions()
     application.state.service = CoreService(repository)
     application.state.analysis_service = AnalysisService(repository)
     application.state.intelligence_service = IntelligenceService(repository)
@@ -142,7 +144,7 @@ def create_app(database: str | None = None) -> FastAPI:
             "Permissions-Policy",
             "geolocation=(), microphone=(), camera=()",
         )
-        if request.url.path == "/dashboard":
+        if request.url.path == "/dashboard" or request.url.path.startswith("/dashboard/"):
             response.headers.setdefault(
                 "Content-Security-Policy",
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -190,6 +192,7 @@ def create_app(database: str | None = None) -> FastAPI:
 
     application.include_router(router)
     application.include_router(orchestration_router)
+    application.include_router(pages)
     application.mount(
         "/static",
         StaticFiles(directory=str(Path(__file__).resolve().parents[1] / "web" / "static")),

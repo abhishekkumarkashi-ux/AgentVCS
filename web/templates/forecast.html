@@ -1,0 +1,39 @@
+<section class="panel">
+        <div class="section-heading"><div><p class="eyebrow">PREDICTIVE COORDINATION</p><h2>Merge forecast and coordination risks</h2></div></div>
+        <form id="forecast-form" class="inline-form">
+          <label>Source branch<input id="forecast-source" required autocomplete="off" placeholder="feature/my-change"></label>
+          <label>Target branch<input id="forecast-target" autocomplete="off" placeholder="default branch"></label>
+          <button type="submit" class="secondary">Forecast merge</button>
+        </form>
+        <h3>Branch matrix</h3>
+        <p class="muted">Latest result per direction from the last 10 forecasts. Only available Git refs can be checked. Select a cell to fill the branch fields.</p>
+        <div id="forecast-matrix"></div>
+        <div class="columns intelligence-columns">
+          <div>
+            <h3>Recent forecasts</h3>
+            <div id="forecasts" class="item-list"></div>
+          </div>
+          <div>
+            <div class="section-heading">
+              <h3>Coordination risks</h3>
+              <div class="inline-controls">
+                <label class="compact-label">Agent
+                  <select id="risk-agent-filter">
+                    <option value="">All agents</option>
+                  </select>
+                </label>
+                <label class="compact-label">Severity
+                  <select id="risk-severity-filter">
+                    <option value="">All severities</option>
+                    <option value="critical">critical</option>
+                    <option value="high">high</option>
+                    <option value="medium">medium</option>
+                    <option value="low">low</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div id="coordination-risks" class="item-list"></div>
+          </div>
+        </div>
+      </section>

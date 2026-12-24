@@ -353,14 +353,38 @@ def server_port() -> int:
     return int(os.environ.get("AGENTVCS_PORT", "8000"))
 
 
-def repository_checkout_path(project_id: str) -> Path:
+def resolved_repositories_root(*, create: bool = False) -> Path:
+    """Resolve the server-managed directory holding synced project checkouts."""
+    configured = os.environ.get("AGENTVCS_REPOSITORIES_ROOT", "").strip()
+    if configured:
+        root = Path(configured).expanduser().resolve()
+    else:
+        backend, target = database_target()
+        if backend != "sqlite" or target == ":memory:":
+            raise RuntimeError(
+                "AGENTVCS_REPOSITORIES_ROOT must be configured on this server to sync repositories"
+            )
+        root = Path(target).resolve().parent / "repositories"
+    if create:
+        root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def analysis_checkout_path(project_id: str) -> Path:
+    """Use the sync location only for read-only analysis and forecasting."""
+    return repository_checkout_path(project_id, root=resolved_repositories_root())
+
+
+def repository_checkout_path(project_id: str, *, root: Path | None = None) -> Path:
     """Resolve the operator-managed checkout for one project without accepting paths."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", project_id):
         raise ValueError("invalid project identifier")
-    configured_root = os.environ.get("AGENTVCS_REPOSITORIES_ROOT")
-    if not configured_root:
-        raise RuntimeError("repository analysis is not configured on this server")
-    root = Path(configured_root).expanduser().resolve(strict=True)
+    if root is None:
+        configured_root = os.environ.get("AGENTVCS_REPOSITORIES_ROOT")
+        if not configured_root:
+            raise RuntimeError("repository analysis is not configured on this server")
+        root = Path(configured_root).expanduser()
+    root = root.resolve(strict=True)
     if not root.is_dir():
         raise RuntimeError("configured repository root is not a directory")
     candidate = root / project_id

@@ -717,7 +717,7 @@ def test_dashboard_serves_phase10_cross_language_controls_with_csp(tmp_path):
     app = create_app(str(tmp_path / "dash_p10.db"))
     client = TestClient(app)
 
-    html = client.get("/dashboard")
+    html = client.get("/dashboard/analysis")
     assert html.status_code == 200
     assert "script-src 'self'" in html.headers.get("Content-Security-Policy", "")
     for element_id in (
@@ -725,12 +725,13 @@ def test_dashboard_serves_phase10_cross_language_controls_with_csp(tmp_path):
         "graph-dependency-filter",
         "api-consumers",
         "contract-compatibility",
-        "risk-agent-filter",
-        "risk-severity-filter",
     ):
         assert element_id in html.text
+    forecast = client.get("/dashboard/forecast")
+    for element_id in ("risk-agent-filter", "risk-severity-filter", "forecast-matrix"):
+        assert element_id in forecast.text
 
-    js = client.get("/static/dashboard.js")
+    js = client.get("/static/analysis.js")
     assert js.status_code == 200
     assert "/analysis/api-consumers" in js.text
     assert "/analysis/contract-compatibility" in js.text
@@ -740,7 +741,7 @@ def test_dashboard_serves_orchestration_center_with_csp(tmp_path):
     app = create_app(str(tmp_path / "dash_p11.db"))
     client = TestClient(app)
 
-    html = client.get("/dashboard")
+    html = client.get("/dashboard/tasks")
     assert html.status_code == 200
     assert "script-src 'self'" in html.headers.get("Content-Security-Policy", "")
     for element_id in (
@@ -763,7 +764,7 @@ def test_dashboard_serves_orchestration_center_with_csp(tmp_path):
     ):
         assert element_id in html.text
 
-    js = client.get("/static/dashboard.js")
+    js = client.get("/static/tasks.js")
     assert js.status_code == 200
     for endpoint in (
         "/orchestration/plans",

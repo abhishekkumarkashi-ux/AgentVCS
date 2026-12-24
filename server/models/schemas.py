@@ -43,6 +43,35 @@ class ProjectRead(BaseModel):
     created_at: datetime
 
 
+class ProjectConnectRequest(BaseModel):
+    repo_url: str = Field(min_length=3, max_length=2048)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    default_branch: str | None = Field(default=None, min_length=1, max_length=200)
+    sync: bool = True
+    auto_analyze: bool = True
+
+
+class ProjectSyncRequest(BaseModel):
+    auto_analyze: bool = True
+
+
+class RepoSyncResult(BaseModel):
+    ok: bool
+    status: Literal["cloned", "updated", "skipped", "failed"]
+    branch: str | None = None
+    error: str | None = None
+
+
+class ProjectConnectRead(BaseModel):
+    project: ProjectRead
+    created: bool
+    repo_slug: str
+    web_url: str
+    sync: RepoSyncResult
+    analysis: dict[str, Any] | None = None
+    analysis_error: str | None = None
+
+
 class HumanRead(BaseModel):
     id: str
     name: str
@@ -403,6 +432,8 @@ class BlastRadiusRead(BaseModel):
 
 
 class DashboardOverviewRead(BaseModel):
+    pending_claims: list[ClaimRead] = Field(default_factory=list)
+    can_approve: bool = False
     project: ProjectRead
     active_agents: int
     agents: list[dict[str, Any]]
